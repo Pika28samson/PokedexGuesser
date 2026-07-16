@@ -217,6 +217,11 @@
       overflow: hidden;
     }
 
+    .sprite-stage.section {
+      aspect-ratio: 2 / 1;
+      width: min(520px, 100%);
+    }
+
     .sprite-stage img {
       width: 82%;
       height: 82%;
@@ -433,6 +438,130 @@
       .hud { grid-template-columns: repeat(2, 1fr); }
       .prompt { min-height: 280px; }
     }
+
+    @media (max-width: 560px) {
+      .app {
+        width: min(100% - 16px, 1180px);
+        padding: 14px 0 24px;
+      }
+
+      header {
+        display: grid;
+        gap: 10px;
+        margin-bottom: 14px;
+      }
+
+      h1 { font-size: 2rem; }
+      h2 { font-size: 1.35rem; }
+      p { line-height: 1.4; }
+
+      button, input, select {
+        min-height: 44px;
+      }
+
+      .grid {
+        grid-template-columns: 1fr;
+        gap: 10px;
+      }
+
+      .card {
+        padding: 12px;
+      }
+
+      .choice {
+        min-height: 92px;
+      }
+
+      .row {
+        grid-template-columns: 1fr;
+      }
+
+      .hud {
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+      }
+
+      .statbox {
+        padding: 9px;
+      }
+
+      .statbox strong {
+        font-size: 1.05rem;
+      }
+
+      .game-layout {
+        gap: 10px;
+      }
+
+      .prompt {
+        min-height: 220px;
+        padding: 10px;
+      }
+
+      .sprite-stage {
+        width: min(320px, 100%);
+      }
+
+      .sprite-stage.section {
+        width: 100%;
+      }
+
+      .answer-panel {
+        gap: 10px;
+      }
+
+      .suggestions {
+        max-height: min(240px, 48vh);
+      }
+
+      .answer-reveal {
+        grid-template-columns: 64px 1fr;
+        gap: 8px;
+      }
+
+      .answer-reveal img {
+        width: 64px;
+        height: 64px;
+      }
+
+      .bar {
+        grid-template-columns: 72px 1fr 34px;
+        gap: 6px;
+        font-size: .86rem;
+      }
+
+      .pill {
+        font-size: .76rem;
+      }
+
+      .dex-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .dex-card {
+        grid-template-columns: 70px 1fr;
+      }
+
+      .dex-card img {
+        width: 70px;
+        height: 70px;
+      }
+    }
+
+    @media (max-width: 380px) {
+      .hud {
+        grid-template-columns: 1fr;
+      }
+
+      .answer-reveal {
+        grid-template-columns: 1fr;
+      }
+
+      .answer-reveal img {
+        width: 78px;
+        height: 78px;
+      }
+    }
   </style>
 </head>
 <body>
@@ -607,6 +736,8 @@
       psychic:"#e84393", bug:"#839912", rock:"#7e5109", ghost:"#5b2c6f", dragon:"#1f618d",
       dark:"#34495e", steel:"#5d6d7e", fairy:"#d252b2"
     };
+    const SECTION_COLUMNS = 5;
+    const SECTION_ROWS = 10;
     const BEST_LABELS = {
       "classic-height": "Classic height",
       "classic-weight": "Classic weight",
@@ -907,13 +1038,13 @@
       return { canvas, ctx, size };
     }
 
-    function makeSectionImage(sourceCanvas, sourceX, sourceY, sourceSize) {
+    function makeSectionImage(sourceCanvas, sourceX, sourceY, sourceWidth, sourceHeight = sourceWidth) {
       const sectionCanvas = document.createElement("canvas");
-      sectionCanvas.width = 220;
-      sectionCanvas.height = 220;
+      sectionCanvas.width = 260;
+      sectionCanvas.height = Math.round(sectionCanvas.width * (sourceHeight / sourceWidth));
       const sectionCtx = sectionCanvas.getContext("2d");
       sectionCtx.imageSmoothingEnabled = false;
-      sectionCtx.drawImage(sourceCanvas, sourceX, sourceY, sourceSize, sourceSize, 0, 0, sectionCanvas.width, sectionCanvas.height);
+      sectionCtx.drawImage(sourceCanvas, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, sectionCanvas.width, sectionCanvas.height);
       return sectionCanvas.toDataURL("image/png");
     }
 
@@ -936,18 +1067,21 @@
         if (pokemon.sprite === PLACEHOLDER_SPRITE) return null;
         const image = await loadImage(pokemon.sprite);
         const { canvas, ctx, size } = drawPokemonToCanvas(image);
-        const cell = size / 10;
+        const cellWidth = size / SECTION_COLUMNS;
+        const cellHeight = size / SECTION_ROWS;
         const candidates = [];
-        for (let y = 0; y < 10; y++) {
-          for (let x = 0; x < 10; x++) {
-            const data = ctx.getImageData(x * cell, y * cell, cell, cell).data;
+        for (let y = 0; y < SECTION_ROWS; y++) {
+          for (let x = 0; x < SECTION_COLUMNS; x++) {
+            const sourceX = x * cellWidth;
+            const sourceY = y * cellHeight;
+            const data = ctx.getImageData(sourceX, sourceY, cellWidth, cellHeight).data;
             const blank = measureBlankRatio(data);
             if (blank < .2) {
               candidates.push({
                 x,
                 y,
                 blank,
-                image: makeSectionImage(canvas, x * cell, y * cell, cell)
+                image: makeSectionImage(canvas, sourceX, sourceY, cellWidth, cellHeight)
               });
             }
           }
