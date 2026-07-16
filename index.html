@@ -218,8 +218,8 @@
     }
 
     .sprite-stage.section {
-      aspect-ratio: 2 / 1;
-      width: min(520px, 100%);
+      aspect-ratio: 1;
+      width: min(420px, 100%);
     }
 
     .sprite-stage img {
@@ -656,6 +656,7 @@
               <option value="number">Pokedex number</option>
               <option value="description">Description</option>
               <option value="stats">Stats</option>
+              <option value="question">Question mode</option>
             </select>
           </div>
         </div>
@@ -672,6 +673,21 @@
           <h2 id="roundTitle">Round</h2>
           <p id="roundMeta"></p>
           <div id="classicAnswer"></div>
+          <div id="questionAnswer" class="hide">
+            <div class="row">
+              <div class="field">
+                <label for="questionAction">Action</label>
+                <select id="questionAction">
+                  <option value="question">Ask question</option>
+                  <option value="guess">Guess Pokemon</option>
+                </select>
+              </div>
+              <div class="field" id="questionChoiceWrap">
+                <label for="questionChoice">Question</label>
+                <select id="questionChoice"></select>
+              </div>
+            </div>
+          </div>
           <div id="nameAnswer" class="autocomplete hide">
             <input id="pokemonSearch" autocomplete="off" placeholder="Search Pokemon name">
             <div class="suggestions" id="suggestions"></div>
@@ -718,7 +734,7 @@
 
   <script>
     const API = "https://pokeapi.co/api/v2";
-    const CACHE_KEY = "pokedex-guesser-cache-v3";
+    const CACHE_KEY = "pokedex-guesser-cache-v4";
     const BEST_KEY = "pokedex-guesser-best-v1";
     const PLACEHOLDER_SPRITE = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 200'%3E%3Crect width='200' height='200' rx='18' fill='%23eef3f8'/%3E%3Ccircle cx='100' cy='100' r='54' fill='%23fff' stroke='%23d6dde6' stroke-width='10'/%3E%3Cpath d='M46 100h108' stroke='%23d6dde6' stroke-width='10'/%3E%3Ccircle cx='100' cy='100' r='18' fill='%23eef3f8' stroke='%23d6dde6' stroke-width='8'/%3E%3C/svg%3E";
     const STAT_KEYS = ["hp", "attack", "defense", "special-attack", "special-defense", "speed"];
@@ -736,8 +752,20 @@
       psychic:"#e84393", bug:"#839912", rock:"#7e5109", ghost:"#5b2c6f", dragon:"#1f618d",
       dark:"#34495e", steel:"#5d6d7e", fairy:"#d252b2"
     };
-    const SECTION_COLUMNS = 4;
-    const SECTION_ROWS = 8;
+    const POKEMON_COLORS = {
+      Black: "#2f3640",
+      Blue: "#2f80ed",
+      Brown: "#8b5a2b",
+      Gray: "#8e9aaf",
+      Green: "#2ecc71",
+      Pink: "#ff7ab6",
+      Purple: "#8e44ad",
+      Red: "#e74c3c",
+      White: "#f8fafc",
+      Yellow: "#f1c40f"
+    };
+    const SECTION_COLUMNS = 5;
+    const SECTION_ROWS = 5;
     const BEST_LABELS = {
       "classic-height": "Classic height",
       "classic-weight": "Classic weight",
@@ -748,7 +776,8 @@
       "guess-section": "Section",
       "guess-number": "Pokedex number",
       "guess-description": "Description",
-      "guess-stats": "Stats"
+      "guess-stats": "Stats",
+      "guess-question": "Question mode"
     };
     const GENERATION_REGIONS = {
       I: "Kanto",
@@ -761,6 +790,26 @@
       VIII: "Galar",
       IX: "Paldea"
     };
+    const REGIONAL_FORM_REGIONS = {
+      alola: "Alola",
+      alolan: "Alola",
+      galar: "Galar",
+      galarian: "Galar",
+      hisui: "Hisui",
+      hisuian: "Hisui",
+      paldea: "Paldea",
+      paldean: "Paldea"
+    };
+    const QUESTION_DEFS = [
+      { id: "type", label: "Reveal one typing", max: 1 },
+      { id: "region", label: "Reveal region", max: 1 },
+      { id: "evolution", label: "Position in evolution line", max: 1 },
+      { id: "form", label: "Is it special form?", max: 1 },
+      { id: "letter", label: "Reveal first unrevealed letter", max: 3 },
+      { id: "color", label: "Main colour", max: 1 },
+      { id: "size", label: "Height and weight", max: 1 },
+      { id: "ability", label: "Ability", max: Infinity }
+    ];
 
     let pokedex = [];
     let flow = "classic";
@@ -817,6 +866,36 @@
       return res.json();
     }
 
+    function flattenEvolutionChain(node, stage = 1, out = []) {
+      out.push({ name: node.species.name, stage });
+      node.evolves_to.forEach(child => flattenEvolutionChain(child, stage + 1, out));
+      return out;
+    }
+
+    function evolutionLabel(stage, speciesName, chain) {
+      if (chain.length <= 1) return "Does not evolve";
+      if (stage <= 1) return "1st stage";
+      if (stage === 2) return "2nd stage";
+      return "3rd stage";
+    }
+
+    function regionalRegion(name, defaultRegion) {
+      const tokens = name.split("-");
+      for (const token of tokens) {
+        if (REGIONAL_FORM_REGIONS[token]) return REGIONAL_FORM_REGIONS[token];
+      }
+      return defaultRegion;
+    }
+
+    function formKind(detail, species) {
+      const name = detail.name;
+      if (name === species.name) return "Base form";
+      if (name.includes("-mega")) return "Mega";
+      if (name.includes("-gmax")) return "Gmax";
+      if (["alola", "galar", "hisui", "paldea", "alolan", "galarian", "hisuian", "paldean"].some(token => name.includes(`-${token}`))) return "Regional";
+      return "Other";
+    }
+
     async function loadPokedex() {
       const cached = localStorage.getItem(CACHE_KEY);
       if (cached) {
@@ -829,6 +908,7 @@
       const list = await fetchJson(`${API}/pokemon?limit=20000`);
       const results = list.results;
       const speciesCache = new Map();
+      const evolutionCache = new Map();
       const out = [];
       const batchSize = 24;
 
@@ -842,6 +922,13 @@
           }
           const species = await speciesCache.get(speciesUrl);
           if (!species) continue;
+          const evolutionUrl = species.evolution_chain?.url;
+          if (evolutionUrl && !evolutionCache.has(evolutionUrl)) {
+            evolutionCache.set(evolutionUrl, fetchJson(evolutionUrl).catch(() => null));
+          }
+          const evolution = evolutionUrl ? await evolutionCache.get(evolutionUrl) : null;
+          const evolutionList = evolution ? flattenEvolutionChain(evolution.chain) : [{ name: species.name, stage: 1 }];
+          const evolutionStage = evolutionList.find(item => item.name === species.name)?.stage || 1;
           const englishEntries = species.flavor_text_entries.filter(e => e.language.name === "en");
           const genus = species.genera.find(g => g.language.name === "en")?.genus || "Unknown Pokemon";
           const description = (englishEntries.at(-1)?.flavor_text || "No Pokedex entry available.")
@@ -857,11 +944,19 @@
             weight: detail.weight / 10,
             category: genus,
             abilities: detail.abilities.map(a => pretty(a.ability.name)),
+            abilityDetails: detail.abilities
+              .sort((a, b) => a.slot - b.slot)
+              .map(a => ({ name: pretty(a.ability.name), hidden: a.is_hidden })),
             stats,
             total: STAT_KEYS.reduce((sum, key) => sum + (stats[key] || 0), 0),
             types,
             generation: species.generation.name.replace("generation-", "").toUpperCase(),
             region: GENERATION_REGIONS[species.generation.name.replace("generation-", "").toUpperCase()] || "Unknown",
+            originRegion: regionalRegion(detail.name, GENERATION_REGIONS[species.generation.name.replace("generation-", "").toUpperCase()] || "Unknown"),
+            evolutionStage,
+            evolutionLabel: evolutionLabel(evolutionStage, species.name, evolutionList),
+            formKind: formKind(detail, species),
+            color: pretty(species.color?.name || "Unknown"),
             description,
             sprite: detail.sprites.other?.["official-artwork"]?.front_default || detail.sprites.front_default || PLACEHOLDER_SPRITE,
             smallSprite: detail.sprites.front_default || detail.sprites.other?.["official-artwork"]?.front_default || PLACEHOLDER_SPRITE
@@ -934,6 +1029,7 @@
         canSaveBest: players === 1 && lives === 5,
         infinite,
         roundResults: [],
+        question: null,
         awaitingNext: false
       };
       selectedPokemon = null;
@@ -945,7 +1041,7 @@
       game.round += 1;
       game.awaitingNext = false;
       game.roundResults = [];
-      game.active = firstAlivePlayer();
+      game.active = game.kind === "question" ? randomAlivePlayer() : firstAlivePlayer();
       if (game.kind === "section" && game.flow === "guess") {
         const sectionRound = await chooseSectionRound();
         game.current = sectionRound.pokemon;
@@ -954,6 +1050,7 @@
         game.current = rand(pokedex);
         game.section = { x: Math.floor(Math.random() * 10), y: Math.floor(Math.random() * 10), blank: 0 };
       }
+      game.question = game.kind === "question" ? createQuestionState(game.current) : null;
       preparePlayerTurn();
     }
 
@@ -963,6 +1060,7 @@
       $("feedback").textContent = "Make your guess.";
       $("nextRound").classList.add("hide");
       $("submitAnswer").disabled = false;
+      $("submitAnswer").textContent = "Submit guess";
       $("pokemonSearch").value = "";
       renderHud();
       renderPrompt();
@@ -987,6 +1085,19 @@
 
     function firstAlivePlayer() {
       return activePlayers()[0]?.index || 0;
+    }
+
+    function randomAlivePlayer() {
+      const players = activePlayers();
+      return players.length ? rand(players).index : 0;
+    }
+
+    function nextAliveAfter(index) {
+      if (!activePlayers().length) return undefined;
+      let next = index;
+      do { next = (next + 1) % game.players.length; }
+      while (!game.infinite && game.players[next].lives <= 0);
+      return next;
     }
 
     function nextUngussedPlayer() {
@@ -1040,7 +1151,7 @@
 
     function makeSectionImage(sourceCanvas, sourceX, sourceY, sourceWidth, sourceHeight = sourceWidth) {
       const sectionCanvas = document.createElement("canvas");
-      sectionCanvas.width = 260;
+      sectionCanvas.width = sourceWidth === sourceHeight ? 220 : 260;
       sectionCanvas.height = Math.round(sectionCanvas.width * (sourceHeight / sourceWidth));
       const sectionCtx = sectionCanvas.getContext("2d");
       sectionCtx.imageSmoothingEnabled = false;
@@ -1095,7 +1206,11 @@
     function renderPrompt() {
       const p = game.current;
       $("roundTitle").textContent = `Round ${game.round}: ${game.players[game.active].name}`;
-      const turnText = game.players.length > 1 ? `Player ${game.roundResults.length + 1} of ${activePlayers().length} for this Pokemon. ` : "";
+      if (game.kind === "question") {
+        $("roundTitle").textContent = `Round ${game.round}: Turn ${game.question.turn}`;
+        $("roundMeta").textContent = `${game.players[game.active].name}'s turn. ${game.question.turn >= 10 ? "You must guess now." : "Ask a question or guess the Pokemon."}`;
+      }
+      const turnText = game.players.length > 1 && game.kind !== "question" ? `Player ${game.roundResults.length + 1} of ${activePlayers().length} for this Pokemon. ` : "";
       $("roundMeta").textContent = turnText + (game.flow === "classic" ? "Guess the value for this Pokemon." : "Identify the Pokemon from the clue.");
       const prompt = $("prompt");
       if (game.flow === "classic") {
@@ -1115,6 +1230,17 @@
         prompt.innerHTML = `<div><div class="big-number">#${String(p.speciesId).padStart(4, "0")}</div><p>Pokedex number</p></div>`;
       } else if (game.kind === "description") {
         prompt.innerHTML = `<div class="description">"${p.description}"</div>`;
+      } else if (game.kind === "question") {
+        $("roundMeta").textContent = `${game.players[game.active].name}'s turn. ${game.question.turn >= 10 ? "You must guess now." : "Ask a question or guess the Pokemon."}`;
+        prompt.innerHTML = `
+          <div style="width:100%">
+            <h2>Question mode</h2>
+            <div class="big-number" style="font-size:clamp(3rem, 10vw, 7rem)">${game.question.pattern}</div>
+            <p>${game.question.turn}/10 turns used for this Pokemon</p>
+            <div class="answer-list" style="text-align:left">${game.question.history.length ? game.question.history.map(item => `
+              <div class="answer-row"><strong>${item.player}:</strong> ${item.html || item.text}</div>
+            `).join("") : `<div class="answer-row">No questions asked yet.</div>`}</div>
+          </div>`;
       } else {
         prompt.innerHTML = `<div>${statBars(p)}<div class="pillbar" style="justify-content:center;margin-top:16px">
           <span class="pill">Total ${p.total}</span>
@@ -1130,13 +1256,39 @@
     function renderAnswerControls() {
       const classic = game.flow === "classic";
       $("classicAnswer").classList.toggle("hide", !classic);
-      $("nameAnswer").classList.toggle("hide", classic);
+      const questionMode = game.kind === "question";
+      $("questionAnswer").classList.toggle("hide", !questionMode);
+      $("nameAnswer").classList.toggle("hide", classic || (questionMode && $("questionAction").value !== "guess"));
+      if (questionMode) {
+        renderQuestionControls();
+        return;
+      }
       if (!classic) return;
       if (game.kind === "all") {
         $("classicAnswer").innerHTML = `<div class="row">${STAT_KEYS.map(s => `<div class="field"><label>${STAT_LABELS[s]}</label><input type="number" inputmode="decimal" class="allStat" data-stat="${s}"></div>`).join("")}</div>`;
       } else {
         const label = classicTarget().label;
         $("classicAnswer").innerHTML = `<div class="field"><label>${label}</label><input type="number" inputmode="decimal" id="numericGuess" step="any" placeholder="Your guess"></div>`;
+      }
+    }
+
+    function renderQuestionControls() {
+      const forcedGuess = game.question.turn >= 10;
+      $("questionAction").value = forcedGuess ? "guess" : $("questionAction").value;
+      $("questionAction").disabled = forcedGuess;
+      $("questionChoiceWrap").classList.toggle("hide", $("questionAction").value === "guess");
+      $("nameAnswer").classList.toggle("hide", $("questionAction").value !== "guess");
+      $("submitAnswer").textContent = $("questionAction").value === "guess" ? "Submit guess" : "Ask question";
+      const options = QUESTION_DEFS.map(q => {
+        const max = q.id === "ability" ? questionAbilityMax(game.current) : q.max;
+        const used = game.question.used[q.id] || 0;
+        const disabled = used >= max;
+        return `<option value="${q.id}" ${disabled ? "disabled" : ""}>${q.label}${Number.isFinite(max) ? ` (${used}/${max})` : ""}</option>`;
+      }).join("");
+      $("questionChoice").innerHTML = options;
+      if ($("questionChoice").selectedOptions[0]?.disabled) {
+        const firstOpen = [...$("questionChoice").options].find(option => !option.disabled);
+        if (firstOpen) $("questionChoice").value = firstOpen.value;
       }
     }
 
@@ -1154,6 +1306,10 @@
 
     function submitAnswer() {
       if (game.awaitingNext) return;
+      if (game.kind === "question") {
+        submitQuestionMode();
+        return;
+      }
       const result = game.flow === "classic" ? submitClassic() : submitName();
       if (!result) return;
       result.playerIndex = game.active;
@@ -1216,6 +1372,110 @@
       return { points, message, answerHtml, lose };
     }
 
+    function createQuestionState(pokemon) {
+      return {
+        turn: 1,
+        used: {},
+        history: [],
+        revealedLetters: 0,
+        revealedAbilities: 0,
+        pattern: hiddenNamePattern(pokemon, 0),
+        roundOver: false
+      };
+    }
+
+    function hiddenNamePattern(pokemon, revealedCount) {
+      const letters = pokemon.display.split("");
+      let count = 0;
+      return letters.map(char => {
+        if (!/[A-Za-z]/.test(char)) return char;
+        count += 1;
+        return count <= revealedCount ? char : "_";
+      }).join(" ");
+    }
+
+    function questionAbilityMax(pokemon) {
+      return (pokemon.abilityDetails?.length || pokemon.abilities.length || 1);
+    }
+
+    function questionScore(turn) {
+      if (turn <= 5) return 100;
+      if (turn === 6) return 80;
+      if (turn === 7) return 60;
+      if (turn === 8) return 40;
+      if (turn === 9) return 20;
+      return 10;
+    }
+
+    function submitQuestionMode() {
+      const action = game.question.turn >= 10 ? "guess" : $("questionAction").value;
+      const playerName = game.players[game.active].name;
+      if (action === "guess") {
+        const guess = selectedPokemon || findPokemonByName($("pokemonSearch").value);
+        if (!guess) return badInput("Choose a Pokemon from the search list.");
+        const correct = guess.id === game.current.id;
+        const points = correct ? questionScore(game.question.turn) : 0;
+        const lose = !correct && game.question.turn >= 10;
+        if (correct) game.players[game.active].score += points;
+        if (lose && !game.infinite) game.players[game.active].lives -= 1;
+        const text = `${playerName} guessed ${guess.display}: ${correct ? `correct for ${points} points` : "wrong"}.`;
+        game.question.history.push({ player: playerName, text });
+        game.question.roundOver = correct || game.question.turn >= 10;
+        $("feedback").innerHTML = `
+          <strong>${text}</strong>
+          <p style="margin:.3rem 0 0">${game.question.roundOver ? `Answer: ${game.current.display}${lose ? ". Life lost." : "."}` : "The round continues."}</p>`;
+      } else {
+        const questionId = $("questionChoice").value;
+        const answer = answerQuestion(questionId);
+        if (!answer) return badInput("That question has already been used.");
+        game.question.history.push({ player: playerName, text: answer });
+        $("feedback").innerHTML = `<strong>${playerName} asked:</strong><p style="margin:.3rem 0 0">${answer}</p>`;
+      }
+      game.awaitingNext = true;
+      $("submitAnswer").disabled = true;
+      $("nextRound").classList.remove("hide");
+      $("nextRound").textContent = game.question.roundOver ? "Next round" : "Next turn";
+      renderHud();
+      renderPrompt();
+    }
+
+    function answerQuestion(questionId) {
+      const p = game.current;
+      const max = questionId === "ability" ? questionAbilityMax(p) : QUESTION_DEFS.find(q => q.id === questionId)?.max;
+      const used = game.question.used[questionId] || 0;
+      if (used >= max) return "";
+      game.question.used[questionId] = used + 1;
+      if (questionId === "type") {
+        return `Typing: ${pretty(p.types[0])}${p.types[1] ? " / ???" : ""}.`;
+      }
+      if (questionId === "region") {
+        return `Region: ${p.originRegion || p.region || GENERATION_REGIONS[p.generation] || "Unknown"}.`;
+      }
+      if (questionId === "evolution") {
+        return `Evolution position: ${p.evolutionLabel || "Unknown"}.`;
+      }
+      if (questionId === "form") {
+        return `Form type: ${p.formKind || "Base form"}.`;
+      }
+      if (questionId === "letter") {
+        game.question.revealedLetters += 1;
+        game.question.pattern = hiddenNamePattern(p, game.question.revealedLetters);
+        return `Name letters: ${game.question.pattern}.`;
+      }
+      if (questionId === "color") {
+        const hex = POKEMON_COLORS[p.color] || "transparent";
+        return `Main colour: <span style="display:inline-block; width:20px; height:20px; background-color:${hex}; border:1px solid var(--line); border-radius:4px; vertical-align:middle; margin-left:4px;"></span>`;
+      }
+      if (questionId === "size") {
+        return `Height and weight: ${p.height} m, ${p.weight} kg.`;
+      }
+      if (questionId === "ability") {
+        const ability = (p.abilityDetails || p.abilities.map(name => ({ name, hidden: false })))[used];
+        return `Ability ${used + 1}: ${ability.name}${ability.hidden ? " (hidden ability)" : ""}.`;
+      }
+      return "";
+    }
+
     function scoreDiff(diff, tolerance, maxPoints, exactBonus) {
       if (diff === 0) return maxPoints + exactBonus;
       if (diff > tolerance) return 0;
@@ -1276,6 +1536,13 @@
     function nextTurn() {
       const alive = game.players.filter(p => game.infinite || p.lives > 0);
       if (!alive.length) return endGame();
+      if (game.kind === "question") {
+        if (game.question.roundOver) return newRound();
+        game.question.turn += 1;
+        game.active = nextAliveAfter(game.active);
+        preparePlayerTurn();
+        return;
+      }
       const nextPlayer = game.players.length > 1 ? nextUngussedPlayer() : undefined;
       if (nextPlayer !== undefined) {
         game.active = nextPlayer;
@@ -1385,6 +1652,8 @@
     $("playAgain").addEventListener("click", startGame);
     $("pokemonSearch").addEventListener("input", updateSuggestions);
     $("pokemonSearch").addEventListener("keydown", e => { if (e.key === "Enter") submitAnswer(); });
+    $("questionAction").addEventListener("change", renderAnswerControls);
+    $("questionChoice").addEventListener("change", () => $("feedback").textContent = "Make your move.");
     ["dexSearch", "dexSort", "dexType", "dexGen"].forEach(id => $(id).addEventListener("input", renderDex));
 
     loadPokedex().catch(err => {
