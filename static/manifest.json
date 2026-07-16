@@ -1,0 +1,14 @@
+{
+  "name": "Pokedex Guesser",
+  "short_name": "PkmGuess",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f3f4f6",
+  "icons": [
+    {
+      "src": "https://pokedexguesser.onrender.com/static/logo.png",
+      "sizes": "316x316",
+      "type": "image/png"
+    }
+  ]
+}
