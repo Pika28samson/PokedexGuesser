@@ -246,6 +246,11 @@
       max-width: none;
     }
 
+    .sprite-stage.pixel img {
+      filter: none;
+      image-rendering: pixelated;
+    }
+
     .big-number {
       font-size: clamp(4rem, 13vw, 9rem);
       line-height: 1;
@@ -595,7 +600,7 @@
         </button>
         <button class="choice" data-screen="setupScreen" data-flow="guess">
           <strong>Guess the Pokemon</strong>
-          <span>Play shadow, section, Pokedex number, description, or stats clue modes.</span>
+          <span>Play shadow, section, pixelated, Pokedex number, description, or stats clue modes.</span>
         </button>
         <button class="choice" id="openDex">
           <strong>Pokedex</strong>
@@ -658,6 +663,7 @@
             <select id="guessKind">
               <option value="shadow">Shadow</option>
               <option value="section">Section</option>
+              <option value="pixel">Pixelated</option>
               <option value="number">Pokedex number</option>
               <option value="description">Description</option>
               <option value="stats">Stats</option>
@@ -779,6 +785,7 @@
       "classic-all": "Classic all stats",
       "guess-shadow": "Shadow",
       "guess-section": "Section",
+      "guess-pixel": "Pixelated",
       "guess-number": "Pokedex number",
       "guess-description": "Description",
       "guess-stats": "Stats",
@@ -1016,7 +1023,10 @@
       game = fake;
       const key = bestKey();
       game = old;
-      $("setupBest").innerHTML = `<span class="pill">Best: ${loadBest()[key] || 0}</span><span class="pill">Saved only with 5 lives</span>`;
+      const numberHint = flow === "guess" && $("guessKind").value === "number"
+        ? `<span class="pill">Closer guesses score more, exact match bonus</span>`
+        : "";
+      $("setupBest").innerHTML = `<span class="pill">Best: ${loadBest()[key] || 0}</span><span class="pill">Saved only with 5 lives</span>${numberHint}`;
       document.querySelector(".classic-stat").classList.toggle("hide", flow !== "classic" || $("classicKind").value !== "specific");
     }
 
@@ -1051,6 +1061,9 @@
         const sectionRound = await chooseSectionRound();
         game.current = sectionRound.pokemon;
         game.section = sectionRound.section;
+      } else if (game.kind === "pixel" && game.flow === "guess") {
+        game.current = rand(pokedex);
+        game.pixelImage = await makePixelatedImage(game.current);
       } else {
         game.current = rand(pokedex);
         game.section = { x: Math.floor(Math.random() * 10), y: Math.floor(Math.random() * 10), blank: 0 };
@@ -1208,6 +1221,28 @@
       }
     }
 
+    async function makePixelatedImage(pokemon, blocks = 16) {
+      try {
+        const image = await loadImage(pokemon.sprite);
+        const { canvas } = drawPokemonToCanvas(image, 400);
+        const small = document.createElement("canvas");
+        small.width = blocks;
+        small.height = blocks;
+        const smallCtx = small.getContext("2d");
+        smallCtx.imageSmoothingEnabled = true;
+        smallCtx.drawImage(canvas, 0, 0, blocks, blocks);
+        const out = document.createElement("canvas");
+        out.width = 400;
+        out.height = 400;
+        const outCtx = out.getContext("2d");
+        outCtx.imageSmoothingEnabled = false;
+        outCtx.drawImage(small, 0, 0, blocks, blocks, 0, 0, 400, 400);
+        return out.toDataURL("image/png");
+      } catch {
+        return PLACEHOLDER_SPRITE;
+      }
+    }
+
     function renderPrompt() {
       const p = game.current;
       $("roundTitle").textContent = `Round ${game.round}: ${game.players[game.active].name}`;
@@ -1231,6 +1266,8 @@
         prompt.innerHTML = `<div class="sprite-stage shadow"><img src="${p.sprite}" alt="Pokemon shadow"></div>`;
       } else if (game.kind === "section") {
         prompt.innerHTML = `<div class="sprite-stage section" data-blank="${round(game.section.blank * 100)}"><img src="${game.section.image}" alt="Pokemon section"></div>`;
+      } else if (game.kind === "pixel") {
+        prompt.innerHTML = `<div class="sprite-stage pixel"><img src="${game.pixelImage}" alt="Pixelated Pokemon"></div>`;
       } else if (game.kind === "number") {
         prompt.innerHTML = `<div><div class="big-number">#${String(p.speciesId).padStart(4, "0")}</div><p>Pokedex number</p></div>`;
       } else if (game.kind === "description") {
@@ -1491,6 +1528,20 @@
       const guess = selectedPokemon || findPokemonByName($("pokemonSearch").value);
       if (!guess) return badInput("Choose a Pokemon from the search list.");
       const correct = guess.id === game.current.id;
+      if (game.kind === "number") {
+        const diff = Math.abs(guess.speciesId - game.current.speciesId);
+        const exact = diff === 0;
+        let points = scoreDiff(diff, 150, 100, 60);
+        if (exact) points += 60;
+        return {
+          points,
+          lose: points === 0,
+          message: exact
+            ? `Exact match! #${game.current.speciesId} is ${game.current.display}.`
+            : `You guessed ${guess.display} (#${guess.speciesId}), ${diff} away from #${game.current.speciesId} (${game.current.display}).`,
+          answerHtml: ""
+        };
+      }
       const points = correct ? 100 : 0;
       return {
         points,
@@ -1579,14 +1630,15 @@
         $("suggestions").classList.remove("active");
         return;
       }
-      const hideImages = game?.flow === "guess" && (game.kind === "shadow" || game.kind === "section");
+      const hideImages = game?.flow === "guess" && (game.kind === "shadow" || game.kind === "section" || game.kind === "pixel");
+      const hideNumber = game?.flow === "guess" && game.kind === "number";
       const matches = pokedex
         .filter(p => p.display.toLowerCase().includes(q) || p.name.includes(q.replace(/\s+/g, "-")))
         .slice(0, 12);
       $("suggestions").innerHTML = matches.map(p => `
         <button class="suggestion ${hideImages ? "no-img" : ""}" data-id="${p.id}">
           ${hideImages ? "" : `<img src="${p.smallSprite}" alt="">`}
-          <span>${p.display}</span><small>#${p.speciesId}</small>
+          <span>${p.display}</span>${hideNumber ? "" : `<small>#${p.speciesId}</small>`}
         </button>`).join("");
       $("suggestions").classList.toggle("active", matches.length > 0);
     }
