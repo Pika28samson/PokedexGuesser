@@ -3,6 +3,10 @@
 
   const Room = window.PokedexRooms;
   const Peer = window.PokedexPeer;
+  const drawing = $("avatarCanvas");
+  const ink = drawing.getContext("2d");
+  let pen;
+  let hasDrawing = false;
   const links = new Set();
   let authority;
   let guest;
@@ -20,6 +24,65 @@
   const answerFields = ["classicAnswer", "shinyAnswer", "questionAnswer", "nameAnswer", "submitAnswer"];
   const isHost = () => Boolean(room && room.host === room.me);
   const currentScreen = () => document.querySelector(".screen.active")?.id;
+
+  function clearDrawing() {
+    ink.clearRect(0, 0, drawing.width, drawing.height);
+    hasDrawing = false;
+    pen = undefined;
+  }
+
+  function point(event) {
+    const box = drawing.getBoundingClientRect();
+    return {
+      x: (event.clientX - box.left) * drawing.width / box.width,
+      y: (event.clientY - box.top) * drawing.height / box.height
+    };
+  }
+
+  function drawStroke(from, to) {
+    const size = Number($("avatarSize").value);
+    const colour = $("avatarColour").value;
+    ink.beginPath();
+    if (from.x === to.x && from.y === to.y) {
+      ink.fillStyle = colour;
+      ink.arc(from.x, from.y, size / 2, 0, Math.PI * 2);
+      ink.fill();
+    } else {
+      ink.strokeStyle = colour;
+      ink.lineWidth = size;
+      ink.lineCap = "round";
+      ink.moveTo(from.x, from.y);
+      ink.lineTo(to.x, to.y);
+      ink.stroke();
+    }
+    hasDrawing = true;
+  }
+
+  drawing.addEventListener("pointerdown", event => {
+    if (pen || event.button !== 0) return;
+    const at = point(event);
+    drawing.setPointerCapture(event.pointerId);
+    pen = { id: event.pointerId, at };
+    drawStroke(at, at);
+  });
+  drawing.addEventListener("pointermove", event => {
+    if (pen?.id !== event.pointerId) return;
+    const at = point(event);
+    drawStroke(pen.at, at);
+    pen.at = at;
+  });
+  for (const name of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    drawing.addEventListener(name, event => { if (pen?.id === event.pointerId) pen = undefined; });
+  }
+  $("avatarClear").addEventListener("click", clearDrawing);
+
+  function profile() {
+    return { name: $("lobbyName").value, avatar: hasDrawing ? drawing.toDataURL("image/png") : null };
+  }
+
+  function avatarMarkup(player) {
+    return Room.isAvatar(player?.avatar) ? `<img class="player-avatar" src="${player.avatar}" alt="">` : "";
+  }
 
   function status(message = "") {
     $("onlineStatus").textContent = message;
@@ -63,6 +126,7 @@
     const host = isHost();
     if (room.phase === "lobby") {
       if (changed) {
+        clearDrawing();
         $("lobbyName").value = room.players.find(player => player.id === room.me)?.name || "";
         screen("lobbyScreen");
       }
@@ -71,7 +135,8 @@
       $("copyRoomCode").classList.toggle("hide", !host);
       $("roomPlayers").replaceChildren(...room.players.map(player => {
         const line = document.createElement("li");
-        line.textContent = player.name + (player.id === room.host ? " (host)" : "") + (player.id === room.me ? " (you)" : "");
+        const label = player.name + (player.id === room.host ? " (host)" : "") + (player.id === room.me ? " (you)" : "");
+        line.innerHTML = avatarMarkup(player) + escapeHtml(label);
         return line;
       }));
     } else if (["setup", "modes", "preparing"].includes(room.phase)) {
@@ -160,7 +225,7 @@
           }
         });
       }
-      if (epoch === roomEpoch && name === "name") status("Name saved.");
+      if (epoch === roomEpoch && name === "name") status("Profile saved.");
       return true;
     } catch (error) {
       if (epoch === roomEpoch) status(error.message || "The update could not be sent.");
@@ -213,11 +278,15 @@
       connection.close();
       return;
     }
+    acceptLink(handlers => Peer.transport(connection, handlers));
+  }
+
+  function acceptLink(makePipe) {
     const reason = authority.room.phase !== "lobby" ? "This game has already started."
       : links.size >= 3 ? "This room is full." : "";
     if (reason) {
-      const timer = setTimeout(() => connection.close(), 5000);
-      const pipe = Peer.transport(connection, {
+      const timer = setTimeout(() => pipe.close(), 5000);
+      const pipe = makePipe({
         open() {
           try { pipe.send({ type: "error", text: reason }); } catch { pipe.close(); }
         },
@@ -227,7 +296,7 @@
       return;
     }
     const link = {};
-    link.pipe = Peer.transport(connection, {
+    link.pipe = makePipe({
       open() {},
       close: () => dropLink(link),
       message: message => receiveGuest(link, message)
@@ -243,8 +312,8 @@
       try {
         peer = await Peer.open(Peer.roomId(created.room.code));
       } catch (error) {
-        if (error.type !== "unavailable-id") throw error;
-        continue;
+        if (error.type === "unavailable-id") continue;
+        throw error;
       }
       if (epoch !== roomEpoch) {
         peer.destroy();
@@ -286,42 +355,47 @@
       peer.destroy();
       return;
     }
-    await new Promise((resolve, reject) => {
-      const link = { code, fail };
-      guest = link;
-      signaller = peer;
-      $("onlineEntryStatus").textContent = "Connecting to the host’s browser…";
-      let timer = setTimeout(() => fail("Could not establish a connection to the host. Check the code and try again."), 25_000);
-      function fail(text) {
-        if (guest !== link || seat) return;
-        guest = signaller = undefined;
-        clearTimeout(timer);
-        link.pipe?.close();
-        peer.destroy();
-        reject(new Error(text));
-      }
+    signaller = peer;
+    $("onlineEntryStatus").textContent = "Connecting to the host’s browser…";
+    await joinTransport(name, code, (handlers, fail) => {
       peer.on("error", error => {
         if (error.type === "peer-unavailable") fail("Room not found. Check the code and try again.");
         else fail("Could not connect to the room. Try again.");
       });
-      let connection;
-      try {
-        connection = peer.connect(Peer.roomId(code), { label: "pokedex-room-v2", reliable: true });
-      } catch {
-        return fail("Could not start the connection. Try again.");
+      const connection = peer.connect(Peer.roomId(code), { label: "pokedex-room-v2", reliable: true });
+      if (!connection) throw new Error("Could not start the connection. Try again.");
+      return Peer.transport(connection, handlers);
+    }, () => {
+      if (signaller === peer) signaller = undefined;
+      peer.destroy();
+    });
+  }
+
+  function joinTransport(name, code, makePipe, closeTransport) {
+    return new Promise((resolve, reject) => {
+      const link = { code, fail };
+      guest = link;
+      let timer = setTimeout(() => fail("Could not establish a connection to the host."), 25_000);
+      function fail(text) {
+        if (guest !== link || seat) return;
+        guest = undefined;
+        clearTimeout(timer);
+        link.pipe?.close();
+        closeTransport();
+        reject(new Error(text));
       }
-      if (!connection) return fail("Could not start the connection. Try again.");
-      link.pipe = Peer.transport(connection, {
+      const handlers = {
         open() {
+          if (guest !== link) return;
           clearTimeout(timer);
           $("onlineEntryStatus").textContent = "Connected. Loading the room…";
-          timer = setTimeout(() => fail("The host’s browser did not send a room update. Ask the host to reopen the game."), 10_000);
+          timer = setTimeout(() => fail("The host’s browser did not send a room update."), 10_000);
           try { link.pipe.send({ type: "join", name }); } catch (error) { fail(error.message); }
         },
         close(reason) {
           if (guest !== link) return;
-          if (seat) disconnect("The host disconnected.");
-          else fail(reason || "Could not connect to the room. Try again.");
+          if (seat) disconnect(reason || "The host disconnected.");
+          else fail(reason || "Could not connect to the room.");
         },
         message(message) {
           if (guest !== link) return;
@@ -340,7 +414,12 @@
             receive(message.state);
           }
         }
-      });
+      };
+      try {
+        link.pipe = makePipe(handlers, fail);
+      } catch (error) {
+        fail(error.message);
+      }
     });
   }
 
@@ -402,7 +481,7 @@
     $("leaderboardRows").innerHTML = players.map((player, index) => {
       const previous = players[index - 1];
       if (previous?.wins !== player.wins || previous?.total !== player.total) rank = index + 1;
-      return `<tr><td>${rank}</td><th scope="row">${escapeHtml(player.name)}</th>
+      return `<tr><td>${rank}</td><th scope="row">${avatarMarkup(player)}${escapeHtml(player.name)}</th>
         <td class="numeric">${player.wins}</td><td class="numeric">${player.total}</td></tr>`;
     }).join("");
     $("leaderboardEmpty").classList.add("hide");
@@ -622,7 +701,7 @@
         const guess = result.guess;
         const guessLabel = typeof guess === "string" ? guess : typeof guess === "number" ? round(guess)
           : Array.isArray(guess) ? guess.map(round).join(" · ") : pokedex.find(p => p.id === guess.id)?.display || `#${guess.speciesId}`;
-        return `<li class="answer-row"><div class="result-line"><strong>${escapeHtml(player.name)}</strong>
+        return `<li class="answer-row"><div class="result-line"><strong>${avatarMarkup(player)}${escapeHtml(player.name)}</strong>
           <span class="result-points">+${result.points} pts</span>${result.lostLife ? '<span class="result-life">-1 life</span>' : ""}</div>
           <p>Guess: ${escapeHtml(String(guessLabel))}</p></li>`;
       }).join("")}</ul></div>`;
@@ -634,7 +713,7 @@
     const players = room.players.filter(player => !player.departed).sort((a, b) => b.score - a.score);
     const best = players[0]?.score;
     $("finalScores").innerHTML = players.map(player =>
-      `<div class="answer-row"><div class="result-line"><strong>${escapeHtml(player.name)}${player.score === best ? " · Winner" : ""}</strong>
+      `<div class="answer-row"><div class="result-line"><strong>${avatarMarkup(player)}${escapeHtml(player.name)}${player.score === best ? " · Winner" : ""}</strong>
         <span class="result-points">${player.score} pts</span></div></div>`).join("");
     for (const id of ["playAgain", "anotherMode"]) $(id).classList.toggle("hide", !isHost());
     screen("gameOverScreen");
@@ -687,10 +766,10 @@
   $("copyRoomCode").addEventListener("click", copyRoomCode);
   $("onlineRename").addEventListener("submit", event => {
     event.preventDefault();
-    action("name", { name: $("lobbyName").value });
+    action("name", profile());
   });
   $("startOnline").addEventListener("click", () => {
-    if ($("onlineRename").reportValidity()) action("lock", { name: $("lobbyName").value });
+    if ($("onlineRename").reportValidity()) action("lock", profile());
   });
   $("leaveOnline").addEventListener("click", leave);
   $("leaveOnlineResult").addEventListener("click", leave);
@@ -715,7 +794,7 @@
   });
 
   window.OnlineGame = {
-    active: () => Boolean(seat), isHost, leaveGame, submit, showQuestionControls,
+    active: () => Boolean(seat), isHost, leaveGame, submit, showQuestionControls, avatarMarkup,
     setup: () => action("setup", { lives: $("startingLives").valueAsNumber, rounds: $("roundLimit").valueAsNumber }),
     mode: (mode, stats) => action("mode", { mode, stats }),
     backToSetup: () => window.confirm("Go back to game setup?") && action("setup"),

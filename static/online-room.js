@@ -22,6 +22,20 @@ function playerName(value) {
   return value.trim();
 }
 
+function isAvatar(value) {
+  if (typeof value !== "string" || value.length > 32768 || !/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(value)) return false;
+  return value.startsWith("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABA");
+}
+
+function setProfile(player, body) {
+  const name = playerName(body.name);
+  if (body.avatar !== undefined && body.avatar !== null && !isAvatar(body.avatar)) {
+    problem(400, "The drawing could not be saved.");
+  }
+  player.name = name;
+  if (body.avatar !== undefined) player.avatar = body.avatar;
+}
+
 function touch(room) {
   room.revision += 1;
 }
@@ -92,8 +106,8 @@ function snapshot(room, player) {
   const result = {
     phase: room.phase, code: room.code, revision: room.revision, host: room.host, me: player.id,
     mode: room.mode, settings: room.settings, sequence: room.sequence, number: room.number,
-    players: room.players.map(({ id, name, score, wins, total, lives, departed }) =>
-      ({ id, name, score, wins, total, lives, departed }))
+    players: room.players.map(({ id, name, avatar, score, wins, total, lives, departed }) =>
+      ({ id, name, avatar, score, wins, total, lives, departed }))
   };
   if (round && ["guessing", "reveal"].includes(room.phase)) {
     result.clue = round.clue;
@@ -182,11 +196,11 @@ function act(room, player, body) {
   switch (body.action) {
     case "name":
       requirePhase(room, "lobby");
-      player.name = playerName(body.name);
+      setProfile(player, body);
       break;
     case "lock":
       requirePhase(room, "lobby");
-      player.name = playerName(body.name);
+      setProfile(player, body);
       room.phase = "setup";
       break;
     case "setup":
@@ -271,7 +285,7 @@ function act(room, player, body) {
   touch(room);
 }
 
-const api = { act, createRoom, expirePlayers, join, playerName, problem, removePlayer, requirePhase, snapshot };
+const api = { act, createRoom, expirePlayers, isAvatar, join, playerName, problem, removePlayer, requirePhase, snapshot };
 if (typeof module === "object" && module.exports) module.exports = api;
 else root.PokedexRooms = api;
 })(globalThis);

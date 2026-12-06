@@ -4,8 +4,6 @@
   const maxMessage = 768 * 1024;
   const frameSize = 12 * 1024;
   const peerScript = "https://unpkg.com/peerjs@1.5.5/dist/peerjs.min.js";
-  // Keep PeerJS's default ICE servers so restricted networks can use its TURN fallback.
-  const options = { secure: true };
   const roomId = code => "pokedex-guesser-v2-" + code;
   let loading;
 
@@ -37,8 +35,36 @@
     return loading;
   }
 
+  async function peerOptions() {
+    const options = { secure: true };
+    if (!globalThis.crypto?.subtle) return options;
+    const provider = "staticauth.openrelay.metered.ca";
+    const random = crypto.getRandomValues(new Uint32Array(1))[0].toString(16);
+    const username = `${Math.floor(Date.now() / 1000) + 7200}:pokedex-guesser-${random}`;
+    const encode = value => new TextEncoder().encode(value);
+    try {
+      // Open Relay explicitly publishes this static-auth key for public use.
+      const key = await crypto.subtle.importKey("raw", encode("openrelayprojectsecret"),
+        { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);
+      const mac = await crypto.subtle.sign("HMAC", key, encode(username));
+      const credential = btoa(String.fromCharCode(...new Uint8Array(mac)));
+      const defaults = window.peerjs?.util?.defaultConfig;
+      options.config = {
+        ...defaults,
+        iceServers: [
+          ...(defaults?.iceServers || [{ urls: "stun:stun.l.google.com:19302" }]),
+          { urls: [`turn:${provider}:443?transport=udp`, `turn:${provider}:443?transport=tcp`], username, credential }
+        ]
+      };
+    } catch {
+      // PeerJS's built-in ICE servers are still available if signing is unavailable.
+    }
+    return options;
+  }
+
   async function open(id) {
     const Peer = await load();
+    const options = await peerOptions();
     const peer = id ? new Peer(id, options) : new Peer(options);
     return new Promise((resolve, reject) => {
       function finish(error) {
