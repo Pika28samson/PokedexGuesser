@@ -1,0 +1,6 @@
+{
+  "name": "pokedex-guesser",
+  "private": true,
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=20" }
+}

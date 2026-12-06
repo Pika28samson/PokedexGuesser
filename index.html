@@ -5,11 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f5f7fa">
   <title>Pokedex Guesser</title>
-  <link rel="manifest" href="/static/manifest.json">
+  <link rel="manifest" href="./static/manifest.json">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <link rel="apple-touch-icon" href="/static/logo.png">
-  <link rel="icon" type="image/png" href="/static/logo.png">
+  <link rel="apple-touch-icon" href="./static/icon-192.png">
+  <link rel="icon" type="image/png" href="./static/logo.png">
   <style>
     :root {
       color-scheme: light;
@@ -143,6 +143,8 @@
     }
 
     .app {
+      position: relative;
+      z-index: 1;
       width: min(1180px, calc(100% - 28px));
       margin: 0 auto;
       padding: 28px 0 38px;
@@ -153,21 +155,89 @@
       justify-content: space-between;
       gap: 16px;
       align-items: center;
+      min-height: 44px;
+      padding-right: 56px;
       margin-bottom: 22px;
     }
 
-    .header-actions { display: flex; flex-wrap: wrap; gap: 8px; flex-shrink: 0; }
-    #themeToggle { white-space: nowrap; }
+    #themeToggle {
+      position: absolute;
+      z-index: 2;
+      top: 28px;
+      right: 14px;
+      width: 44px;
+      height: 44px;
+      display: grid;
+      place-items: center;
+      padding: 0;
+    }
+
+    #themeToggle::before {
+      content: "";
+      width: 17px;
+      height: 17px;
+      border-radius: 50%;
+      box-shadow: -5px 4px currentColor;
+      transform: translate(2px, -2px);
+    }
+
     #themeToggle[aria-pressed="true"] { background: var(--active-bg); border-color: var(--blue); color: var(--active-ink); }
 
     h1, h2, h3, p { margin-top: 0; }
-    h1 { font-size: clamp(2rem, 4vw, 4rem); line-height: .95; margin-bottom: .45rem; }
+    h1 { font-size: clamp(2rem, 4vw, 4rem); line-height: 1; margin-bottom: 0; }
     h2 { font-size: clamp(1.45rem, 2.5vw, 2.2rem); margin-bottom: .4rem; }
     h3 { font-size: 1.05rem; margin-bottom: .55rem; }
     p { color: var(--muted); line-height: 1.55; }
 
     .screen { display: none; }
     .screen.active { display: block; }
+
+    .pokemon-rain {
+      position: fixed;
+      inset: 0;
+      overflow: hidden;
+      pointer-events: none;
+    }
+
+    .falling-pokemon {
+      position: absolute;
+      top: calc(-1 * var(--size));
+      left: clamp(0px, var(--left), calc(100% - var(--size)));
+      width: var(--size);
+      height: var(--size);
+      opacity: .5;
+      animation: pokemon-fall var(--duration) linear both;
+    }
+
+    .falling-pokemon img { width: 100%; height: 100%; object-fit: contain; }
+
+    .falling-pokemon.is-shiny::before,
+    .falling-pokemon.is-shiny::after {
+      content: "";
+      position: absolute;
+      width: 19%;
+      aspect-ratio: 1;
+      background: #ffcb46;
+      clip-path: polygon(50% 0, 63% 37%, 100% 50%, 63% 63%, 50% 100%, 37% 63%, 0 50%, 37% 37%);
+      animation: shiny-sparkle 1s ease-in-out infinite alternate;
+    }
+
+    .falling-pokemon.is-shiny::before { top: 10%; left: 0; }
+    .falling-pokemon.is-shiny::after { bottom: 13%; right: 0; animation-delay: -.6s; }
+
+    @keyframes shiny-sparkle {
+      from { opacity: .4; transform: scale(.55) rotate(-12deg); }
+      to { opacity: 1; transform: scale(1.2) rotate(12deg); }
+    }
+
+    @keyframes pokemon-fall {
+      from { transform: translateY(0); }
+      to { transform: translateY(calc(100vh + var(--size))); }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .pokemon-rain { display: none; }
+    }
 
     .topbar {
       display: grid;
@@ -205,12 +275,26 @@
 
     .menu-actions {
       display: grid;
-      grid-template-columns: 2fr 1fr 1fr;
+      grid-template-columns: 2fr 2fr 1fr 1fr;
       gap: 12px;
     }
 
     .menu-actions button { min-height: 68px; font-size: 1.1rem; }
     .menu-actions .primary { background: var(--red); border-color: var(--red); }
+    .offline-download { margin-top: 16px; }
+    .offline-download p { color: var(--muted); margin: 8px 0 0; }
+    .offline-download p:empty { display: none; }
+    #onlineEntry { margin-top: 14px; }
+    #onlineEntryStatus:empty { display: none; }
+    #roomCode { font-family: ui-monospace, monospace; letter-spacing: .12em; }
+    .mode-navigation { display: grid; gap: 8px; }
+    .leaderboard-table { width: 100%; border-collapse: collapse; overflow-wrap: anywhere; }
+    .leaderboard-table th, .leaderboard-table td {
+      padding: .65rem .35rem;
+      text-align: left;
+      border-bottom: 1px solid var(--line);
+    }
+    .leaderboard-table .numeric { text-align: right; font-variant-numeric: tabular-nums; }
     .setup-fields { align-items: start; }
     #modesScreen .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .category-choice { min-height: 140px; justify-content: start; }
@@ -664,8 +748,7 @@
     }
 
     @media (max-width: 820px) {
-      header, .topbar, .game-layout, .pokedex-tools { grid-template-columns: 1fr; }
-      header { align-items: start; }
+      .topbar, .game-layout, .pokedex-tools { grid-template-columns: 1fr; }
       .hud { grid-template-columns: repeat(2, 1fr); }
       .prompt { min-height: 280px; }
     }
@@ -679,13 +762,15 @@
       header {
         display: grid;
         gap: 10px;
+        padding-right: 52px;
         margin-bottom: 14px;
       }
 
-      h1 { font-size: 2rem; }
+      #themeToggle { top: 14px; right: 8px; }
+      #homeBtn { justify-self: start; }
+      h1 { font-size: clamp(1.6rem, 8.3vw, 2rem); margin: 9px 0 0 8px; }
       h2 { font-size: 1.35rem; }
       p { line-height: 1.4; }
-      .app:has(#gameScreen.active) header p { display: none; }
 
       button, input, select {
         min-height: 44px;
@@ -847,30 +932,80 @@
   <div class="loading active" id="loading">
     <div class="spinner">
       <h2>Loading Pokedex data</h2>
-      <p id="loadingText">Connecting to PokeAPI. The first load can take a little while because forms, stats, entries, and sprites are cached for the full game.</p>
+      <p id="loadingText">Loading Pokémon, forms, stats and Pokédex entries.</p>
       <div class="track"><div class="fill" id="loadingBar" style="--w:4%"></div></div>
     </div>
   </div>
 
+  <div class="pokemon-rain" id="pokemonRain" aria-hidden="true"></div>
+  <button type="button" id="themeToggle" aria-label="Dark mode" aria-pressed="false"></button>
   <main class="app">
     <header>
-      <div>
-        <h1>Pokedex Guesser</h1>
-        <p>Guess Pokémon from their artwork, stats and Pokédex clues.</p>
-      </div>
-      <div class="header-actions">
-        <button type="button" id="themeToggle" aria-pressed="false">Dark mode</button>
-        <button class="ghost hide" id="homeBtn">Main menu</button>
-      </div>
+      <h1>Pokedex Guesser</h1>
+      <button class="ghost hide" id="homeBtn">Main menu</button>
     </header>
 
     <section class="screen active" id="menuScreen">
       <nav class="menu-actions" aria-label="Main menu">
         <button class="primary" data-screen="setupScreen">Play</button>
+        <button id="playOnline" data-screen="onlineScreen">Play Online</button>
         <button data-screen="dexScreen">Pokédex</button>
         <button data-screen="scoresScreen">Best Score</button>
       </nav>
+      <div class="offline-download hide" id="offlineDownload">
+        <button type="button" class="ghost" id="offlineButton" aria-describedby="offlineStatus">Download for offline play</button>
+        <p id="offlineStatus" role="status"></p>
+      </div>
     </section>
+
+    <section class="screen" id="onlineScreen">
+      <div class="topbar">
+        <h2>Play Online</h2>
+        <button class="ghost" id="onlineBack" data-screen="menuScreen">Back</button>
+      </div>
+      <div class="pillbar">
+        <button id="hostOnline">Host a game</button>
+        <button id="joinOnline">Join a game</button>
+      </div>
+      <form class="card hide" id="onlineEntry">
+        <div class="row">
+          <div class="field">
+            <label for="onlineName">Your name</label>
+            <input id="onlineName" maxlength="40" autocomplete="nickname" required>
+          </div>
+          <div class="field hide" id="roomCodeField">
+            <label for="joinCode">8-digit room code</label>
+            <input id="joinCode" type="text" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="off">
+          </div>
+        </div>
+        <button class="primary" id="enterOnline" type="submit">Continue</button>
+        <p id="onlineEntryStatus" role="status"></p>
+      </form>
+    </section>
+
+    <section class="screen" id="lobbyScreen">
+      <div class="topbar">
+        <h2>Online lobby</h2>
+        <button class="ghost" id="leaveOnline">Leave room</button>
+      </div>
+      <div class="card">
+        <div class="pillbar">
+          <h3>Room code <strong id="roomCode"></strong></h3>
+          <button class="ghost hide" type="button" id="copyRoomCode">Copy room code</button>
+        </div>
+        <ul id="roomPlayers"></ul>
+        <form id="onlineRename" class="field">
+          <label for="lobbyName">Your name</label>
+          <input id="lobbyName" maxlength="40" autocomplete="nickname" required>
+          <div class="pillbar">
+            <button type="submit">Save name</button>
+            <button type="button" class="primary hide" id="startOnline">Start game</button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <p class="hide" id="onlineStatus" role="status"></p>
 
     <section class="screen" id="scoresScreen">
       <div class="topbar">
@@ -883,12 +1018,12 @@
     <section class="screen" id="setupScreen">
       <div class="topbar">
         <h2>Game setup</h2>
-        <button class="ghost" data-screen="menuScreen">Back</button>
+        <button class="ghost" id="setupBack" data-screen="menuScreen">Back</button>
       </div>
 
       <form class="card" id="gameSetup">
         <div class="row setup-fields">
-          <div class="field">
+          <div class="field" id="localPlayerCount">
             <label for="playerMode">Number of players</label>
             <select id="playerMode">
               <option value="1">Single player</option>
@@ -914,7 +1049,10 @@
     <section class="screen" id="modesScreen">
       <div class="topbar">
         <h2>Choose a mode</h2>
-        <button class="ghost" data-screen="setupScreen">Back</button>
+        <div class="mode-navigation">
+          <button class="ghost" id="modeBack">Back</button>
+          <button class="ghost hide" id="leaderboardButton" data-screen="leaderboardScreen">Leaderboard</button>
+        </div>
       </div>
       <div class="grid">
         <button class="choice category-choice" data-mode="shadow">
@@ -941,6 +1079,25 @@
           <span class="mode-icon" aria-hidden="true">▤</span>
           <strong>Dex Entry</strong><span>Identify a Pokémon from its number, entry, or clues you request.</span>
         </button>
+      </div>
+    </section>
+
+    <section class="screen" id="leaderboardScreen">
+      <div class="topbar">
+        <h2>Multiplayer leaderboard</h2>
+        <button class="ghost" id="leaderboardBack" data-screen="modesScreen">Back</button>
+      </div>
+      <p id="leaderboardEmpty">No multiplayer games have been counted yet.</p>
+      <div class="card hide" id="leaderboardCard">
+        <table class="leaderboard-table" aria-label="Multiplayer standings">
+          <thead><tr>
+            <th scope="col">Rank</th>
+            <th scope="col">Player</th>
+            <th scope="col" class="numeric">Wins</th>
+            <th scope="col" class="numeric">Total score</th>
+          </tr></thead>
+          <tbody id="leaderboardRows"></tbody>
+        </table>
       </div>
     </section>
 
@@ -1020,10 +1177,22 @@
         <div id="finalScores"></div>
         <div class="pillbar">
           <button class="primary" id="playAgain">Play again</button>
-          <button data-screen="menuScreen">Main menu</button>
+          <button id="anotherMode">Another mode</button>
+          <button class="ghost hide" id="leaveOnlineResult">Leave room</button>
         </div>
       </div>
     </section>
+
+    <dialog class="stat-dialog" id="countGameDialog" aria-labelledby="countGameTitle">
+      <form method="dialog">
+        <h2 id="countGameTitle">Count this game?</h2>
+        <p>Add the winner and all players’ scores to the multiplayer leaderboard?</p>
+        <div class="pillbar">
+          <button class="primary" value="count">Count game</button>
+          <button value="skip">Skip game</button>
+        </div>
+      </form>
+    </dialog>
 
     <section class="screen" id="dexScreen">
       <div class="topbar">
@@ -1046,10 +1215,17 @@
     </section>
   </main>
 
+  <script src="./static/online-score.js"></script>
   <script>
+    const { rgbToOklab, colourDistance, shinyPoints, questionScore, scoreDiff } = window.PokedexScoring;
     const API = "https://pokeapi.co/api/v2";
-    const CACHE_KEY = "pokedex-guesser-cache-v4";
+    const CACHE_KEY = "pokedex-guesser-cache-v5";
+    const LEGACY_CACHE_KEY = "pokedex-guesser-cache-v4";
+    const OFFLINE_CACHE = "pokedex-guesser-offline-v1";
+    const OFFLINE_ROSTER_URL = new URL("./offline-pokedex.json", location.href);
+    const OFFLINE_WORKER_URL = new URL("./service-worker.js", location.href);
     const BEST_KEY = "pokedex-guesser-best-v1";
+    const LEADERBOARD_KEY = "pokedex-guesser-leaderboard-v1";
     const EXCLUDED_FORMS = new Set([
       "greninja-battle-bond",
       "meowstic-female-mega",
@@ -1099,7 +1275,6 @@
     };
     const SECTION_COLUMNS = 5;
     const SECTION_ROWS = 5;
-    const SHINY_COLOUR_LIMIT = .24;
     const BASE_FORM_GUESS_MODES = new Set(["description", "stats", "question"]);
     const NUMERIC_MODES = new Set(["best", "total", "all", "specific", "height", "weight"]);
     const MODE_CATEGORIES = {
@@ -1176,12 +1351,19 @@
     ];
 
     let pokedex = [];
+    let completeRoster;
+    let savedForOffline = false;
     let selectedMode = null;
     let selectedStats = ["hp"];
     let game = null;
+    let unfinishedResult;
     let selectedPokemon = null;
     let entryNamePattern;
     let eliminationTimer;
+    let fallingSprites = [];
+    let pokemonRainTimer;
+    let pokemonRainDelay;
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     const shinyArtworkCache = new Map();
 
     const $ = (id) => document.getElementById(id);
@@ -1195,10 +1377,65 @@
     function screen(id) {
       document.querySelectorAll(".screen").forEach(s => s.classList.remove("active"));
       $(id).classList.add("active");
-      $("homeBtn").classList.toggle("hide", id !== "gameScreen");
+      const online = window.OnlineGame?.active();
+      $("homeBtn").classList.toggle("hide", id !== "gameScreen" || (online && !window.OnlineGame.isHost()));
+      $("quitGame").classList.toggle("hide", Boolean(online));
+      updatePokemonRain();
       window.scrollTo(0, 0);
       if (id === "scoresScreen") renderBestScores();
+      if (id === "modesScreen") $("leaderboardButton").classList.toggle("hide", Number($("playerMode").value) === 1);
+      if (id === "leaderboardScreen") renderLeaderboard();
       if (id === "dexScreen") renderDex();
+    }
+
+    function updatePokemonRain() {
+      const inGame = $("gameScreen").classList.contains("active") || $("gameOverScreen").classList.contains("active");
+      if (inGame) $("pokemonRain").replaceChildren();
+      if (inGame || !fallingSprites.length || document.hidden || reducedMotion.matches) {
+        clearInterval(pokemonRainTimer);
+        pokemonRainTimer = undefined;
+        return;
+      }
+      const aspect = clamp(window.innerWidth / Math.max(1, window.innerHeight), .5, 2);
+      const delay = Math.round(426 / aspect);
+      const starting = pokemonRainTimer === undefined;
+      if (!starting && pokemonRainDelay === delay) return;
+      clearInterval(pokemonRainTimer);
+      if (starting) spawnFallingPokemon();
+      pokemonRainDelay = delay;
+      pokemonRainTimer = setInterval(spawnFallingPokemon, delay);
+    }
+
+    function spawnFallingPokemon() {
+      const falling = document.createElement("div");
+      falling.className = "falling-pokemon";
+      falling.style.setProperty("--left", `${Math.random() * 100}%`);
+      falling.style.setProperty("--size", `clamp(44px, ${9 + Math.random() * 9}vw, 96px)`);
+      falling.style.setProperty("--duration", `${6 + Math.random() * 4}s`);
+      falling.addEventListener("animationend", event => {
+        if (event.target === falling) falling.remove();
+      });
+
+      const pokemon = rand(fallingSprites);
+      const shiny = Math.random() < 1 / 64;
+      const sources = shiny
+        ? [...new Set([shinySpriteUrl(pokemon.smallSprite), shinySpriteUrl(pokemon.sprite)].filter(Boolean))]
+        : [];
+      const shinyCount = sources.length;
+      sources.push(pokemon.smallSprite);
+      const sprite = document.createElement("img");
+      sprite.alt = "";
+      sprite.crossOrigin = "anonymous";
+      let sourceIndex = 0;
+      sprite.addEventListener("load", () => falling.classList.toggle("is-shiny", sourceIndex < shinyCount));
+      sprite.addEventListener("error", () => {
+        sourceIndex += 1;
+        if (sourceIndex < sources.length) sprite.src = sources[sourceIndex];
+        else falling.remove();
+      });
+      falling.append(sprite);
+      $("pokemonRain").append(falling);
+      sprite.src = sources[sourceIndex];
     }
 
     function loadBest() {
@@ -1232,6 +1469,53 @@
       $("bestScores").innerHTML = scores.map(([key, label]) => `
         <div class="statbox"><span>${label}</span><strong>${best[key] || 0}</strong></div>
       `).join("");
+    }
+
+    function loadLeaderboard() {
+      try {
+        const entries = JSON.parse(localStorage.getItem(LEADERBOARD_KEY));
+        return new Map(Array.isArray(entries) ? entries : []);
+      } catch {
+        return new Map();
+      }
+    }
+
+    function recordMultiplayerResult(results) {
+      const leaderboard = loadLeaderboard();
+      const occurrences = new Map();
+      for (const player of results) {
+        const name = player.name.normalize("NFC").toLowerCase();
+        const number = (occurrences.get(name) || 0) + 1;
+        occurrences.set(name, number);
+        const key = JSON.stringify([name, number]);
+        const entry = leaderboard.get(key) || {
+          name: number === 1 ? player.name : `${player.name} (${number})`,
+          wins: 0,
+          score: 0
+        };
+        entry.wins += Number(player.winner);
+        entry.score += player.score;
+        leaderboard.set(key, entry);
+      }
+      try {
+        localStorage.setItem(LEADERBOARD_KEY, JSON.stringify([...leaderboard]));
+      } catch {
+        window.alert("The leaderboard could not be saved on this device.");
+      }
+    }
+
+    function renderLeaderboard() {
+      const entries = [...loadLeaderboard().values()].sort((a, b) =>
+        b.wins - a.wins || b.score - a.score || a.name.localeCompare(b.name));
+      $("leaderboardEmpty").classList.toggle("hide", entries.length > 0);
+      $("leaderboardCard").classList.toggle("hide", entries.length === 0);
+      let rank = 0;
+      $("leaderboardRows").innerHTML = entries.map((entry, index) => {
+        const previous = entries[index - 1];
+        if (entry.wins !== previous?.wins || entry.score !== previous?.score) rank = index + 1;
+        return `<tr><td>${rank}</td><th scope="row">${escapeHtml(entry.name)}</th>
+          <td class="numeric">${entry.wins}</td><td class="numeric">${entry.score}</td></tr>`;
+      }).join("");
     }
 
     async function fetchJson(url) {
@@ -1285,82 +1569,223 @@
       });
     }
 
-    async function loadPokedex() {
-      const cached = localStorage.getItem(CACHE_KEY);
-      if (cached) {
-        pokedex = applyPokemonRoster(JSON.parse(cached));
-        finishLoad("Loaded cached Pokedex data.");
-        return;
+    function readLocalRoster(key) {
+      try {
+        const entries = JSON.parse(localStorage.getItem(key));
+        return Array.isArray(entries) && entries.length ? entries : null;
+      } catch {
+        return null;
       }
+    }
 
-      setLoad("Loading Pokemon list...", 5);
+    async function loadPokedex() {
+      const offlineRoster = await readOfflineRoster();
+      completeRoster = offlineRoster || readLocalRoster(CACHE_KEY);
+      let entries = completeRoster || readLocalRoster(LEGACY_CACHE_KEY);
+      if (!entries) entries = await fetchPokedex(setLoad);
+      pokedex = applyPokemonRoster(entries);
+      if (!pokedex.length) throw new Error("Could not load Pokédex data");
+      savedForOffline = Boolean(offlineRoster);
+      finishLoad(`Loaded ${pokedex.length} Pokémon and forms.`);
+    }
+
+    async function readOfflineRoster() {
+      try {
+        if (!("caches" in window) || !await caches.has(OFFLINE_CACHE)) return null;
+        const cache = await caches.open(OFFLINE_CACHE);
+        const response = await cache.match(OFFLINE_ROSTER_URL);
+        const entries = await response?.json();
+        return Array.isArray(entries) && entries.length ? entries : null;
+      } catch {
+        return null;
+      }
+    }
+
+    async function registerOfflineWorker() {
+      if (navigator.serviceWorker.controller?.scriptURL === OFFLINE_WORKER_URL.href) return;
+      const registration = await navigator.serviceWorker.register(OFFLINE_WORKER_URL);
+      if (registration.active?.state === "activated") return;
+      const worker = registration.installing || registration.waiting || registration.active;
+      if (!worker) throw new Error("Offline setup could not start");
+      await new Promise((resolve, reject) => {
+        function checkState() {
+          if (worker.state === "activated") {
+            worker.removeEventListener("statechange", checkState);
+            resolve();
+          } else if (worker.state === "redundant") {
+            worker.removeEventListener("statechange", checkState);
+            reject(new Error("Offline setup could not finish"));
+          }
+        }
+        worker.addEventListener("statechange", checkState);
+        checkState();
+      });
+    }
+
+    async function offlineSetupMessage() {
+      try {
+        const response = await fetch(OFFLINE_WORKER_URL, { cache: "no-store" });
+        const type = response.headers.get("Content-Type") || "";
+        if ([404, 410].includes(response.status) || (response.ok && !/(?:java|ecma)script/i.test(type))) {
+          return "The site is missing its offline worker or serving it incorrectly. The complete site update needs to be published.";
+        }
+        if (response.ok) return "The offline worker could not start. Check the connection and retry the download.";
+      } catch {}
+      return "The offline worker could not be reached. Check your connection and try again.";
+    }
+
+    function setOfflineReady() {
+      savedForOffline = true;
+      $("offlineButton").classList.add("hide");
+      $("offlineStatus").textContent = "Ready to play offline on this device.";
+    }
+
+    function enableOfflineDownload() {
+      $("offlineDownload").classList.remove("hide");
+      if (location.protocol === "file:" || !window.isSecureContext) {
+        $("offlineButton").disabled = true;
+        $("offlineStatus").textContent = "Open the hosted HTTPS version to download the game for offline play.";
+      } else if (!("serviceWorker" in navigator) || !("caches" in window)) {
+        $("offlineButton").disabled = true;
+        $("offlineStatus").textContent = "This browser cannot save the game for offline play.";
+      } else if (savedForOffline && navigator.serviceWorker.controller?.scriptURL === OFFLINE_WORKER_URL.href) {
+        setOfflineReady();
+      }
+    }
+
+    async function downloadOfflineGame() {
+      const button = $("offlineButton");
+      const status = $("offlineStatus");
+      button.disabled = true;
+      status.textContent = "Preparing offline download… Keep the game open.";
+      let workerReady = false;
+      try {
+        await registerOfflineWorker();
+        workerReady = true;
+        const entries = completeRoster || await fetchPokedex(message => {
+          status.textContent = message;
+        }, true);
+        if (!entries.length) throw new Error("Could not download the Pokédex");
+        const images = new Map();
+        for (const pokemon of entries) {
+          for (const regular of new Set([pokemon.sprite, pokemon.smallSprite])) {
+            if (!regular.startsWith("https://")) continue;
+            const shiny = shinySpriteUrl(regular);
+            images.set(regular, true);
+            if (shiny && !images.has(shiny)) images.set(shiny, false);
+          }
+        }
+
+        const cache = await caches.open(OFFLINE_CACHE);
+        const artwork = [...images];
+        const batchSize = 12;
+        for (let i = 0; i < artwork.length; i += batchSize) {
+          const batch = await Promise.allSettled(artwork.slice(i, i + batchSize).map(async ([url, required]) => {
+            const stored = await cache.match(url, { ignoreVary: true });
+            if (stored && (stored.ok || !required)) return;
+            const response = await fetch(url);
+            // Some Pokémon lack a shiny image in one or both artwork styles.
+            if (!response.ok && (required || ![404, 410].includes(response.status))) {
+              throw new Error("Some Pokémon images could not be downloaded");
+            }
+            await cache.put(url, response);
+          }));
+          const failure = batch.find(result => result.status === "rejected");
+          if (failure) throw failure.reason;
+          const percent = Math.floor(20 * Math.min(i + batchSize, artwork.length) / artwork.length) * 5;
+          const message = `Downloading Pokémon images… ${percent}%. Keep the game open.`;
+          if (status.textContent !== message) status.textContent = message;
+        }
+        await cache.put(OFFLINE_ROSTER_URL, new Response(JSON.stringify(entries), {
+          headers: { "Content-Type": "application/json" }
+        }));
+        setOfflineReady();
+      } catch (error) {
+        button.textContent = "Retry offline download";
+        status.textContent = !workerReady ? await offlineSetupMessage() : error.name === "QuotaExceededError"
+          ? "Your browser ran out of storage. Free up space and try again."
+          : "Download interrupted. Check your connection and try again.";
+        button.disabled = false;
+      }
+    }
+
+    async function fetchPokedex(progress, requireComplete = false) {
+      progress("Loading Pokémon list…", 5);
       const list = await fetchJson(`${API}/pokemon?limit=20000`);
       const results = list.results.filter(includePokemonForm);
       const speciesCache = new Map();
       const evolutionCache = new Map();
-      const out = [];
       const batchSize = 24;
+      let failed = false;
+      const fetchEntry = url => fetchJson(url).catch(() => {
+        failed = true;
+        return null;
+      });
+      const getEntry = (cache, url) => {
+        if (!cache.has(url)) cache.set(url, fetchEntry(url));
+        return cache.get(url);
+      };
 
-      for (let i = 0; i < results.length; i += batchSize) {
-        const batch = results.slice(i, i + batchSize);
-        const details = await Promise.all(batch.map(p => fetchJson(p.url).catch(() => null)));
-        for (const detail of details.filter(Boolean)) {
-          const speciesUrl = detail.species.url;
-          if (!speciesCache.has(speciesUrl)) {
-            speciesCache.set(speciesUrl, fetchJson(speciesUrl).catch(() => null));
-          }
-          const species = await speciesCache.get(speciesUrl);
-          if (!species) continue;
-          const evolutionUrl = species.evolution_chain?.url;
-          if (evolutionUrl && !evolutionCache.has(evolutionUrl)) {
-            evolutionCache.set(evolutionUrl, fetchJson(evolutionUrl).catch(() => null));
-          }
-          const evolution = evolutionUrl ? await evolutionCache.get(evolutionUrl) : null;
-          const evolutionList = evolution ? flattenEvolutionChain(evolution.chain) : [{ name: species.name, stage: 1 }];
-          const evolutionStage = evolutionList.find(item => item.name === species.name)?.stage || 1;
-          const englishEntries = species.flavor_text_entries.filter(e => e.language.name === "en");
-          const genus = species.genera.find(g => g.language.name === "en")?.genus || "Unknown Pokemon";
-          const description = (englishEntries.at(-1)?.flavor_text || "No Pokedex entry available.")
-            .replace(/\f/g, " ").replace(/\s+/g, " ");
-          const stats = Object.fromEntries(detail.stats.map(s => [s.stat.name, s.base_stat]));
-          const types = detail.types.sort((a, b) => a.slot - b.slot).map(t => t.type.name);
-          out.push({
-            id: detail.id,
-            speciesId: species.id,
-            isDefault: detail.is_default,
-            speciesName: species.names?.find(item => item.language.name === "en")?.name || species.name,
-            name: detail.name,
-            display: pretty(detail.name),
-            height: detail.height / 10,
-            weight: detail.weight / 10,
-            category: genus,
-            abilities: detail.abilities.map(a => pretty(a.ability.name)),
-            abilityDetails: detail.abilities
-              .sort((a, b) => a.slot - b.slot)
-              .map(a => ({ name: pretty(a.ability.name), hidden: a.is_hidden })),
-            stats,
-            total: STAT_KEYS.reduce((sum, key) => sum + (stats[key] || 0), 0),
-            types,
-            generation: species.generation.name.replace("generation-", "").toUpperCase(),
-            region: GENERATION_REGIONS[species.generation.name.replace("generation-", "").toUpperCase()] || "Unknown",
-            originRegion: regionalRegion(detail.name, GENERATION_REGIONS[species.generation.name.replace("generation-", "").toUpperCase()] || "Unknown"),
-            evolutionStage,
-            evolutionLabel: evolutionLabel(evolutionStage, species.name, evolutionList),
-            formKind: formKind(detail, species),
-            color: pretty(species.color?.name || "Unknown"),
-            description,
-            sprite: detail.sprites.other?.["official-artwork"]?.front_default || detail.sprites.front_default || PLACEHOLDER_SPRITE,
-            smallSprite: detail.sprites.front_default || detail.sprites.other?.["official-artwork"]?.front_default || PLACEHOLDER_SPRITE
-          });
-        }
-        setLoad(`Loaded ${Math.min(i + batchSize, results.length)} of ${results.length} Pokemon/forms...`, 8 + Math.round((i / results.length) * 88));
+      async function loadEntry(item) {
+        const detail = await fetchEntry(item.url);
+        if (!detail) return null;
+        const species = await getEntry(speciesCache, detail.species.url);
+        if (!species) return null;
+        const evolutionUrl = species.evolution_chain?.url;
+        const evolution = evolutionUrl ? await getEntry(evolutionCache, evolutionUrl) : null;
+        const evolutionList = evolution ? flattenEvolutionChain(evolution.chain) : [{ name: species.name, stage: 1 }];
+        const evolutionStage = evolutionList.find(item => item.name === species.name)?.stage || 1;
+        const englishEntries = species.flavor_text_entries.filter(e => e.language.name === "en");
+        const genus = species.genera.find(g => g.language.name === "en")?.genus || "Unknown Pokemon";
+        const description = (englishEntries.at(-1)?.flavor_text || "No Pokedex entry available.")
+          .replace(/\f/g, " ").replace(/\s+/g, " ");
+        const stats = Object.fromEntries(detail.stats.map(s => [s.stat.name, s.base_stat]));
+        const types = detail.types.sort((a, b) => a.slot - b.slot).map(t => t.type.name);
+        return {
+          id: detail.id,
+          speciesId: species.id,
+          isDefault: detail.is_default,
+          speciesName: species.names?.find(item => item.language.name === "en")?.name || species.name,
+          name: detail.name,
+          display: pretty(detail.name),
+          height: detail.height / 10,
+          weight: detail.weight / 10,
+          category: genus,
+          abilities: detail.abilities.map(a => pretty(a.ability.name)),
+          abilityDetails: detail.abilities
+            .sort((a, b) => a.slot - b.slot)
+            .map(a => ({ name: pretty(a.ability.name), hidden: a.is_hidden })),
+          stats,
+          total: STAT_KEYS.reduce((sum, key) => sum + (stats[key] || 0), 0),
+          types,
+          generation: species.generation.name.replace("generation-", "").toUpperCase(),
+          region: GENERATION_REGIONS[species.generation.name.replace("generation-", "").toUpperCase()] || "Unknown",
+          originRegion: regionalRegion(detail.name, GENERATION_REGIONS[species.generation.name.replace("generation-", "").toUpperCase()] || "Unknown"),
+          evolutionStage,
+          evolutionLabel: evolutionLabel(evolutionStage, species.name, evolutionList),
+          formKind: formKind(detail, species),
+          color: pretty(species.color?.name || "Unknown"),
+          description,
+          sprite: detail.sprites.other?.["official-artwork"]?.front_default || detail.sprites.front_default || PLACEHOLDER_SPRITE,
+          smallSprite: detail.sprites.front_default || detail.sprites.other?.["official-artwork"]?.front_default || PLACEHOLDER_SPRITE
+        };
       }
 
+      const out = [];
+      for (let i = 0; i < results.length; i += batchSize) {
+        const entries = await Promise.all(results.slice(i, i + batchSize).map(loadEntry));
+        if (requireComplete && failed) throw new Error("Could not download the complete Pokédex");
+        out.push(...entries.filter(Boolean));
+        const loaded = Math.min(i + batchSize, results.length);
+        progress(`Loaded ${loaded} of ${results.length} Pokémon and forms…`, 8 + Math.round((loaded / results.length) * 88));
+      }
       out.sort((a, b) => a.speciesId - b.speciesId || a.id - b.id);
-      // Cache the API names so the same roster rules can be applied on every load.
-      try { localStorage.setItem(CACHE_KEY, JSON.stringify(out)); } catch {}
-      pokedex = applyPokemonRoster(out);
-      finishLoad(`Loaded ${pokedex.length} Pokemon and forms.`);
+      if (!failed && out.length) {
+        completeRoster = out;
+        // Keep the original API names so roster rules can be applied on each launch.
+        try { localStorage.setItem(CACHE_KEY, JSON.stringify(out)); } catch {}
+      }
+      return out;
     }
 
     function setLoad(text, pct) {
@@ -1370,8 +1795,12 @@
 
     function finishLoad(text) {
       entryNamePattern = makeEntryNamePattern(pokedex);
+      fallingSprites = pokedex.filter(pokemon => pokemon.smallSprite && pokemon.smallSprite !== PLACEHOLDER_SPRITE);
       setLoad(text, 100);
-      setTimeout(() => $("loading").classList.remove("active"), 250);
+      setTimeout(() => {
+        $("loading").classList.remove("active");
+        updatePokemonRain();
+      }, 250);
       initSelectors();
       renderBestScores();
     }
@@ -1445,6 +1874,7 @@
 
     function startGame() {
       if (!selectedMode) return;
+      if (window.OnlineGame?.active()) return window.OnlineGame.mode(selectedMode, selectedStats);
       if (!$("gameSetup").checkValidity()) {
         screen("setupScreen");
         $("gameSetup").reportValidity();
@@ -1621,13 +2051,17 @@
       return null;
     }
 
+    function shinySpriteUrl(regular) {
+      const match = regular?.match(/^(https:\/\/raw\.githubusercontent\.com\/PokeAPI\/sprites\/[^/]+\/sprites\/pokemon\/(?:other\/official-artwork\/)?)(\d+\.png)$/i);
+      return match ? `${match[1]}shiny/${match[2]}` : null;
+    }
+
     async function loadShinyArtwork(pokemon) {
       if (shinyArtworkCache.has(pokemon.id)) return shinyArtworkCache.get(pokemon.id);
       for (const regular of new Set([pokemon.sprite, pokemon.smallSprite])) {
         // PokeAPI puts shiny versions in the shiny subfolder alongside each artwork style.
-        const match = regular?.match(/^(https:\/\/raw\.githubusercontent\.com\/PokeAPI\/sprites\/[^/]+\/sprites\/pokemon\/(?:other\/official-artwork\/)?)(\d+\.png)$/i);
-        if (!match) continue;
-        const shiny = `${match[1]}shiny/${match[2]}`;
+        const shiny = shinySpriteUrl(regular);
+        if (!shiny) continue;
         try {
           const [regularImage, shinyImage] = await Promise.all([loadImage(regular), loadImage(shiny)]);
           const regularColour = primarySpriteColour(regularImage);
@@ -1641,25 +2075,6 @@
         }
       }
       return null;
-    }
-
-    function rgbToOklab([r, g, b]) {
-      const [red, green, blue] = [r, g, b].map(value => {
-        const channel = value / 255;
-        return channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4;
-      });
-      const l = Math.cbrt(.4122214708 * red + .5363325363 * green + .0514459929 * blue);
-      const m = Math.cbrt(.2119034982 * red + .6806995451 * green + .1073969566 * blue);
-      const s = Math.cbrt(.0883024619 * red + .2817188376 * green + .6299787005 * blue);
-      return [
-        .2104542553 * l + .793617785 * m - .0040720468 * s,
-        1.9779984951 * l - 2.428592205 * m + .4505937099 * s,
-        .0259040371 * l + .7827717662 * m - .808675766 * s
-      ];
-    }
-
-    function colourDistance(a, b) {
-      return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
     }
 
     function primarySpriteColour(image) {
@@ -1696,12 +2111,6 @@
         }
       }
       return primary ? "#" + primary.rgb.map(channel => channel.toString(16).padStart(2, "0")).join("") : null;
-    }
-
-    function shinyPoints(guess, answer) {
-      const toOklab = hex => rgbToOklab(hex.slice(1).match(/../g).map(channel => parseInt(channel, 16)));
-      const distance = colourDistance(toOklab(guess), toOklab(answer));
-      return distance >= SHINY_COLOUR_LIMIT ? 0 : Math.max(1, Math.round(100 * (1 - distance / SHINY_COLOUR_LIMIT)));
     }
 
     function colourSwatch(hex) {
@@ -1833,7 +2242,7 @@
         $("roundMeta").textContent = turnText + "What is the shiny form’s primary colour?";
         prompt.innerHTML = `
           <div>
-            <div class="sprite-stage"><img src="${regular}" alt="${p.display}"></div>
+            <div class="sprite-stage"><img crossorigin="anonymous" src="${regular}" alt="${p.display}"></div>
             <h2 style="margin-top:12px">${p.display}</h2>
             <p>Regular primary colour ${colourSwatch(regularColour)}</p>
           </div>`;
@@ -1844,14 +2253,14 @@
         if (game.kind === "specific") $("roundMeta").textContent = turnText + `Guess the base ${fullStatLabel(game.stat)} stat.`;
         prompt.innerHTML = `
           <div>
-            <div class="sprite-stage"><img src="${p.sprite}" alt="${p.display}"></div>
+            <div class="sprite-stage"><img crossorigin="anonymous" src="${p.sprite}" alt="${p.display}"></div>
             <h2 style="margin-top:12px">${p.display}</h2>
             <div class="pillbar" style="justify-content:center">${typePills(p.types)}</div>
           </div>`;
         return;
       }
       if (game.kind === "shadow") {
-        prompt.innerHTML = `<div class="sprite-stage shadow"><img src="${p.sprite}" alt="Pokemon shadow"></div>`;
+        prompt.innerHTML = `<div class="sprite-stage shadow"><img crossorigin="anonymous" src="${p.sprite}" alt="Pokemon shadow"></div>`;
       } else if (game.kind === "section") {
         prompt.innerHTML = `<div class="sprite-stage section" data-blank="${round(game.section.blank * 100)}"><img src="${game.section.image}" alt="Pokemon section"></div>`;
       } else if (game.kind === "pixel") {
@@ -1934,12 +2343,13 @@
       }
     }
 
-    function classicTarget() {
-      const p = game.current;
-      if (game.kind === "height") return { label: "Height in metres", value: p.height, tolerance: Math.max(1, p.height * .7), exact: 35 };
-      if (game.kind === "weight") return { label: "Weight in kg", value: p.weight, tolerance: Math.max(8, p.weight * .75), exact: 35 };
-      if (game.kind === "specific") return { label: fullStatLabel(game.stat), value: p.stats[game.stat], tolerance: 45, exact: 35 };
-      if (game.kind === "best") {
+    function classicTarget(session = game) {
+      if (session.onlineTarget) return session.onlineTarget;
+      const p = session.current;
+      if (session.kind === "height") return { label: "Height in metres", value: p.height, tolerance: Math.max(1, p.height * .7), exact: 35 };
+      if (session.kind === "weight") return { label: "Weight in kg", value: p.weight, tolerance: Math.max(8, p.weight * .75), exact: 35 };
+      if (session.kind === "specific") return { label: fullStatLabel(session.stat), value: p.stats[session.stat], tolerance: 45, exact: 35 };
+      if (session.kind === "best") {
         const value = Math.max(...STAT_KEYS.map(stat => p.stats[stat]));
         const stat = STAT_KEYS.filter(stat => p.stats[stat] === value)
           .map(fullStatLabel)
@@ -1950,6 +2360,7 @@
     }
 
     function submitAnswer() {
+      if (window.OnlineGame?.active()) return window.OnlineGame.submit();
       if (!game || game.awaitingNext) return;
       if (game.kind === "question") {
         submitQuestionMode();
@@ -2071,15 +2482,6 @@
       return (pokemon.abilityDetails?.length || pokemon.abilities.length || 1);
     }
 
-    function questionScore(turn) {
-      if (turn <= 5) return 100;
-      if (turn === 6) return 80;
-      if (turn === 7) return 60;
-      if (turn === 8) return 40;
-      if (turn === 9) return 20;
-      return 10;
-    }
-
     function submitQuestionMode() {
       const action = game.question.turn >= 10 ? "guess" : $("questionAction").value;
       const playerName = game.players[game.active].name;
@@ -2111,12 +2513,12 @@
       finishTurn(game.question.roundOver ? undefined : nextAliveAfter(game.active));
     }
 
-    function answerQuestion(questionId) {
-      const p = game.current;
+    function answerQuestion(questionId, session = game) {
+      const p = session.current;
       const max = questionId === "ability" ? questionAbilityMax(p) : QUESTION_DEFS.find(q => q.id === questionId)?.max;
-      const used = game.question.used[questionId] || 0;
+      const used = session.question.used[questionId] || 0;
       if (used >= max) return "";
-      game.question.used[questionId] = used + 1;
+      session.question.used[questionId] = used + 1;
       if (questionId === "type") {
         return `Typing: ${pretty(p.types[0])}${p.types[1] ? " / ???" : ""}.`;
       }
@@ -2127,9 +2529,9 @@
         return `Evolution position: ${p.evolutionLabel || "Unknown"}.`;
       }
       if (questionId === "letter") {
-        game.question.revealedLetters += 1;
-        game.question.pattern = hiddenNamePattern(p, game.question.revealedLetters);
-        return `Name letters: ${game.question.pattern}.`;
+        session.question.revealedLetters += 1;
+        session.question.pattern = hiddenNamePattern(p, session.question.revealedLetters);
+        return `Name letters: ${session.question.pattern}.`;
       }
       if (questionId === "color") {
         const hex = POKEMON_COLORS[p.color] || "transparent";
@@ -2143,12 +2545,6 @@
         return `Ability ${used + 1}: ${ability.name}${ability.hidden ? " (hidden ability)" : ""}.`;
       }
       return "";
-    }
-
-    function scoreDiff(diff, tolerance, maxPoints, exactBonus) {
-      if (diff === 0) return maxPoints + exactBonus;
-      if (diff > tolerance) return 0;
-      return Math.max(5, Math.round(maxPoints * (1 - diff / tolerance)));
     }
 
     function submitName() {
@@ -2218,8 +2614,8 @@
     function answerArtwork() {
       const { sprite, display } = game.current;
       return game.shinyRound
-        ? `<img src="${game.shinyRound.shiny}" alt="Shiny ${display}">`
-        : `<img src="${sprite}" alt="${display}">`;
+        ? `<img crossorigin="anonymous" src="${game.shinyRound.shiny}" alt="Shiny ${display}">`
+        : `<img crossorigin="anonymous" src="${sprite}" alt="${display}">`;
     }
 
     function shinyAnswerColour() {
@@ -2262,6 +2658,7 @@
     }
 
     function nextTurn() {
+      if (window.OnlineGame?.active()) return window.OnlineGame.next();
       if (!game?.awaitingNext || $("nextRound").classList.contains("hide")) return;
       if (game.kind === "shiny" && !game.shinyRound) {
         game.round -= 1;
@@ -2283,16 +2680,19 @@
       advanceRound();
     }
 
-    function endGame() {
+    function endGame({ quit = false } = {}) {
       if (game.canSaveBest) saveBest(bestKey(), game.players[0].score);
       const topScore = Math.max(...game.players.map(player => player.score));
-      const tied = game.players.filter(player => player.score === topScore).length > 1;
-      $("finalScores").innerHTML = game.players
+      const multiplayer = game.players.length > 1;
+      const results = game.players.map(player => ({ ...player, winner: multiplayer && player.score === topScore }));
+      if (multiplayer && quit) unfinishedResult = results;
+      if (multiplayer && !quit) recordMultiplayerResult(results);
+      const tied = results.filter(player => player.winner).length > 1;
+      $("finalScores").innerHTML = results
         .slice()
         .sort((a, b) => b.score - a.score)
         .map(player => {
-          const winner = game.players.length > 1 && player.score === topScore;
-          const label = winner ? (tied ? "Joint winner" : "Winner") : "";
+          const label = player.winner ? (tied ? "Joint winner" : "Winner") : "";
           const lives = Number.isFinite(player.lives)
             ? player.lives === 0 ? "Eliminated" : `${player.lives} ${player.lives === 1 ? "life" : "lives"} left`
             : "";
@@ -2306,6 +2706,19 @@
       clearEliminationNotice();
       game = null;
       screen("gameOverScreen");
+    }
+
+    function leaveResults(destination) {
+      if (window.OnlineGame?.active()) return window.OnlineGame.leaveResults(destination);
+      if (unfinishedResult) {
+        const dialog = $("countGameDialog");
+        dialog.dataset.destination = destination;
+        dialog.returnValue = "";
+        dialog.showModal();
+        return;
+      }
+      if (destination === "replay") startGame();
+      else screen("modesScreen");
     }
 
     function confirmQuit() {
@@ -2351,7 +2764,7 @@
         : hideNumber ? [] : game.roster.filter(p => p.speciesId === number);
       $("suggestions").innerHTML = matches.map(p => `
         <button class="suggestion ${hideImages ? "no-img" : ""}" data-id="${p.id}">
-          ${hideImages ? "" : `<img src="${p.smallSprite}" alt="" loading="lazy">`}
+          ${hideImages ? "" : `<img crossorigin="anonymous" src="${p.smallSprite}" alt="" loading="lazy">`}
           <span>${p.display}</span>${hideNumber ? "" : `<small>#${p.speciesId}</small>`}
         </button>`).join("");
       $("suggestions").classList.toggle("active", matches.length > 0);
@@ -2373,7 +2786,7 @@
       $("dexCount").textContent = `${items.length} shown from ${pokedex.length} Pokemon and forms.`;
       $("dexGrid").innerHTML = items.slice(0, 300).map(p => `
         <article class="dex-card">
-          <img src="${p.sprite}" alt="${p.display}">
+          <img crossorigin="anonymous" src="${p.sprite}" alt="${p.display}">
           <div>
             <h3>${p.display}</h3>
             <div class="pillbar">${typePills(p.types)}</div>
@@ -2418,14 +2831,21 @@
     });
 
     $("homeBtn").addEventListener("click", () => {
+      if (window.OnlineGame?.active()) return window.OnlineGame.leaveGame();
       if (game && !confirmQuit()) return;
+      if (game?.players.length > 1) return endGame({ quit: true });
       game = null;
       clearEliminationNotice();
       screen("menuScreen");
     });
     $("playerMode").addEventListener("change", renderPlayerNames);
+    $("modeBack").addEventListener("click", () => {
+      if (window.OnlineGame?.active()) return window.OnlineGame.backToSetup();
+      if (window.confirm("Go back to player setup?")) screen("setupScreen");
+    });
     $("gameSetup").addEventListener("submit", e => {
       e.preventDefault();
+      if (window.OnlineGame?.active()) return window.OnlineGame.setup();
       screen("modesScreen");
     });
     $("statForm").addEventListener("submit", e => {
@@ -2444,27 +2864,49 @@
     $("submitAnswer").addEventListener("click", submitAnswer);
     $("shinyGuess").addEventListener("input", showShinyGuessValue);
     $("nextRound").addEventListener("click", nextTurn);
-    $("quitGame").addEventListener("click", () => { if (game && confirmQuit()) endGame(); });
-    $("playAgain").addEventListener("click", startGame);
+    $("quitGame").addEventListener("click", () => {
+      if (window.OnlineGame?.active()) return window.OnlineGame.leaveGame();
+      if (game && confirmQuit()) endGame({ quit: true });
+    });
+    $("playAgain").addEventListener("click", () => leaveResults("replay"));
+    $("anotherMode").addEventListener("click", () => leaveResults("modes"));
+    $("countGameDialog").addEventListener("close", () => {
+      const dialog = $("countGameDialog");
+      if (!unfinishedResult || !["count", "skip"].includes(dialog.returnValue)) return;
+      if (dialog.returnValue === "count") recordMultiplayerResult(unfinishedResult);
+      unfinishedResult = undefined;
+      leaveResults(dialog.dataset.destination);
+    });
     $("pokemonSearch").addEventListener("input", updateSuggestions);
     $("pokemonSearch").addEventListener("keydown", e => { if (e.key === "Enter") submitAnswer(); });
     $("questionAction").addEventListener("change", () => {
+      if (window.OnlineGame?.active()) return window.OnlineGame.showQuestionControls();
       if (game?.question && !$("submitAnswer").disabled) renderAnswerControls();
     });
     $("questionChoice").addEventListener("change", () => $("feedback").textContent = "Make your move.");
     ["dexSearch", "dexSort", "dexType", "dexGen"].forEach(id => $(id).addEventListener("input", renderDex));
 
     window.addEventListener("beforeunload", e => {
-      if (!game) return;
+      if (!game || window.OnlineGame?.active()) return;
       e.preventDefault();
       e.returnValue = true;
     });
 
     renderPlayerNames();
-    loadPokedex().catch(err => {
+    document.addEventListener("visibilitychange", updatePokemonRain);
+    window.addEventListener("resize", updatePokemonRain);
+    reducedMotion.addEventListener("change", () => {
+      if (reducedMotion.matches) $("pokemonRain").replaceChildren();
+      updatePokemonRain();
+    });
+    $("offlineButton").addEventListener("click", downloadOfflineGame);
+    loadPokedex().then(enableOfflineDownload).catch(err => {
       $("loadingText").textContent = `${err.message}. Check your internet connection, then refresh.`;
       $("loadingBar").style.setProperty("--w", "100%");
     });
   </script>
+  <script src="./static/online-room.js"></script>
+  <script src="./static/online-webrtc.js"></script>
+  <script src="./static/online.js"></script>
 </body>
 </html>

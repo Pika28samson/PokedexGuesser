@@ -1,13 +1,20 @@
 {
   "name": "Pokedex Guesser",
   "short_name": "PkmGuess",
-  "start_url": "/",
+  "start_url": "../",
+  "scope": "../",
   "display": "standalone",
   "background_color": "#f3f4f6",
+  "theme_color": "#f5f7fa",
   "icons": [
     {
-      "src": "https://pokedexguesser.onrender.com/static/logo.png",
-      "sizes": "316x316",
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
       "type": "image/png"
     }
   ]

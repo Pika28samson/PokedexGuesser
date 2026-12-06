@@ -1,0 +1,119 @@
+(() => {
+  "use strict";
+
+  const maxMessage = 768 * 1024;
+  const frameSize = 12 * 1024;
+  const peerScript = "https://unpkg.com/peerjs@1.5.5/dist/peerjs.min.js";
+  const options = { secure: true, config: { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] } };
+  const roomId = code => "pokedex-guesser-v2-" + code;
+  let loading;
+
+  function load() {
+    if (window.Peer) return Promise.resolve(window.Peer);
+    if (!window.RTCPeerConnection) return Promise.reject(new Error("This browser does not support direct multiplayer."));
+    if (!loading) {
+      loading = new Promise((resolve, reject) => {
+        const script = document.createElement("script");
+        function finish(error) {
+          clearTimeout(timer);
+          script.onload = script.onerror = null;
+          if (error) {
+            loading = undefined;
+            script.remove();
+            reject(error);
+          } else {
+            resolve(window.Peer);
+          }
+        }
+        const failed = () => finish(new Error("Could not load the multiplayer connection service. Try again."));
+        const timer = setTimeout(failed, 10_000);
+        script.src = peerScript;
+        script.onload = () => window.Peer ? finish() : failed();
+        script.onerror = failed;
+        document.head.append(script);
+      });
+    }
+    return loading;
+  }
+
+  async function open(id) {
+    const Peer = await load();
+    const peer = id ? new Peer(id, options) : new Peer(options);
+    return new Promise((resolve, reject) => {
+      function finish(error) {
+        clearTimeout(timer);
+        peer.off("open", ready);
+        peer.off("error", failed);
+        if (error) {
+          peer.destroy();
+          reject(error);
+        } else {
+          resolve(peer);
+        }
+      }
+      function ready() { finish(); }
+      function failed(error) { finish(error); }
+      const timer = setTimeout(() => failed(new Error("Could not reach the multiplayer signalling service.")), 12_000);
+      peer.on("open", ready);
+      peer.on("error", failed);
+    });
+  }
+
+  function transport(connection, { message, close, open }) {
+    let parts = [];
+    let length = 0;
+    let stopped = false;
+    let disconnectTimer;
+    function stop() {
+      if (stopped) return;
+      stopped = true;
+      clearTimeout(disconnectTimer);
+      connection.close();
+      close();
+    }
+    function onOpen() {
+      if (stopped) return;
+      const peer = connection.peerConnection;
+      peer?.addEventListener("connectionstatechange", () => {
+        clearTimeout(disconnectTimer);
+        if (["failed", "closed"].includes(peer.connectionState)) stop();
+        if (peer.connectionState === "disconnected") disconnectTimer = setTimeout(stop, 15_000);
+      });
+      open();
+    }
+    if (connection.open) queueMicrotask(onOpen);
+    else connection.once("open", onOpen);
+    connection.on("close", stop);
+    connection.on("error", stop);
+    connection.on("data", data => {
+      if (stopped) return;
+      if (typeof data !== "string" || !/^[.!]/.test(data) || data.length > frameSize + 1) return stop();
+      parts.push(data.slice(1));
+      length += data.length - 1;
+      if (length > maxMessage || parts.length > Math.ceil(maxMessage / frameSize) + 1) return stop();
+      if (data[0] !== "!") return;
+      const json = parts.join("");
+      parts = [];
+      length = 0;
+      let decoded;
+      try { decoded = JSON.parse(json); } catch { return stop(); }
+      if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) return stop();
+      message(decoded);
+    });
+    return {
+      send(data) {
+        const json = JSON.stringify(data).replace(/[^\u0000-\u007f]/g, character =>
+          "\\u" + character.charCodeAt(0).toString(16).padStart(4, "0"));
+        if (stopped || !connection.open) throw new Error("The peer connection is closed.");
+        if (json.length > maxMessage || connection.dataChannel?.bufferedAmount > 2 * maxMessage || connection.bufferSize > 128) throw new Error("The connection could not send this update.");
+        for (let offset = 0; offset < json.length; offset += frameSize) {
+          const last = offset + frameSize >= json.length;
+          connection.send((last ? "!" : ".") + json.slice(offset, offset + frameSize));
+        }
+      },
+      close: stop
+    };
+  }
+
+  window.PokedexPeer = { open, roomId, transport };
+})();
