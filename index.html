@@ -1362,7 +1362,6 @@
     let eliminationTimer;
     let fallingSprites = [];
     let pokemonRainTimer;
-    let pokemonRainDelay;
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     const shinyArtworkCache = new Map();
 
@@ -1396,14 +1395,10 @@
         pokemonRainTimer = undefined;
         return;
       }
-      const aspect = clamp(window.innerWidth / Math.max(1, window.innerHeight), .5, 2);
-      const delay = Math.round(426 / aspect);
-      const starting = pokemonRainTimer === undefined;
-      if (!starting && pokemonRainDelay === delay) return;
-      clearInterval(pokemonRainTimer);
-      if (starting) spawnFallingPokemon();
-      pokemonRainDelay = delay;
-      pokemonRainTimer = setInterval(spawnFallingPokemon, delay);
+      if (pokemonRainTimer === undefined) {
+        spawnFallingPokemon();
+        pokemonRainTimer = setInterval(spawnFallingPokemon, 213);
+      }
     }
 
     function spawnFallingPokemon() {
@@ -2894,7 +2889,6 @@
 
     renderPlayerNames();
     document.addEventListener("visibilitychange", updatePokemonRain);
-    window.addEventListener("resize", updatePokemonRain);
     reducedMotion.addEventListener("change", () => {
       if (reducedMotion.matches) $("pokemonRain").replaceChildren();
       updatePokemonRain();
