@@ -4,7 +4,8 @@
   const maxMessage = 768 * 1024;
   const frameSize = 12 * 1024;
   const peerScript = "https://unpkg.com/peerjs@1.5.5/dist/peerjs.min.js";
-  const options = { secure: true, config: { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] } };
+  // Keep PeerJS's default ICE servers so restricted networks can use its TURN fallback.
+  const options = { secure: true };
   const roomId = code => "pokedex-guesser-v2-" + code;
   let loading;
 
@@ -64,27 +65,42 @@
     let length = 0;
     let stopped = false;
     let disconnectTimer;
-    function stop() {
+    function stop(reason) {
       if (stopped) return;
       stopped = true;
       clearTimeout(disconnectTimer);
       connection.close();
-      close();
+      close(reason);
+    }
+    let observedPeer;
+    function watchConnection() {
+      const peer = connection.peerConnection;
+      if (!peer || observedPeer === peer) return;
+      observedPeer = peer;
+      function checkState() {
+        if (stopped) return;
+        clearTimeout(disconnectTimer);
+        const states = [peer.connectionState, peer.iceConnectionState];
+        if (states.includes("failed")) stop("The networks could not establish a WebRTC connection.");
+        else if (states.includes("closed")) stop();
+        else if (states.includes("disconnected")) {
+          disconnectTimer = setTimeout(() => stop("The WebRTC connection was interrupted."), 15_000);
+        }
+      }
+      peer.addEventListener("connectionstatechange", checkState);
+      peer.addEventListener("iceconnectionstatechange", checkState);
+      queueMicrotask(checkState);
     }
     function onOpen() {
       if (stopped) return;
-      const peer = connection.peerConnection;
-      peer?.addEventListener("connectionstatechange", () => {
-        clearTimeout(disconnectTimer);
-        if (["failed", "closed"].includes(peer.connectionState)) stop();
-        if (peer.connectionState === "disconnected") disconnectTimer = setTimeout(stop, 15_000);
-      });
+      watchConnection();
       open();
     }
+    watchConnection();
     if (connection.open) queueMicrotask(onOpen);
     else connection.once("open", onOpen);
-    connection.on("close", stop);
-    connection.on("error", stop);
+    connection.on("close", () => stop());
+    connection.on("error", () => stop("The WebRTC connection failed."));
     connection.on("data", data => {
       if (stopped) return;
       if (typeof data !== "string" || !/^[.!]/.test(data) || data.length > frameSize + 1) return stop();

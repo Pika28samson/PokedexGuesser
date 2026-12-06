@@ -1362,6 +1362,8 @@
     let eliminationTimer;
     let fallingSprites = [];
     let pokemonRainTimer;
+    let pokemonRainDelay;
+    const mobileRain = window.matchMedia("(pointer: coarse) and (max-width: 767px), (pointer: coarse) and (max-height: 500px)");
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     const shinyArtworkCache = new Map();
 
@@ -1395,17 +1397,20 @@
         pokemonRainTimer = undefined;
         return;
       }
-      if (pokemonRainTimer === undefined) {
-        spawnFallingPokemon();
-        pokemonRainTimer = setInterval(spawnFallingPokemon, 213);
-      }
+      const delay = mobileRain.matches ? 426 : 213;
+      if (pokemonRainTimer === undefined) spawnFallingPokemon();
+      else if (pokemonRainDelay === delay) return;
+      clearInterval(pokemonRainTimer);
+      pokemonRainDelay = delay;
+      pokemonRainTimer = setInterval(spawnFallingPokemon, delay);
     }
 
     function spawnFallingPokemon() {
       const falling = document.createElement("div");
       falling.className = "falling-pokemon";
+      const scale = mobileRain.matches ? 1.5 : 1;
       falling.style.setProperty("--left", `${Math.random() * 100}%`);
-      falling.style.setProperty("--size", `clamp(44px, ${9 + Math.random() * 9}vw, 96px)`);
+      falling.style.setProperty("--size", `clamp(${44 * scale}px, ${(9 + Math.random() * 9) * scale}vw, ${96 * scale}px)`);
       falling.style.setProperty("--duration", `${6 + Math.random() * 4}s`);
       falling.addEventListener("animationend", event => {
         if (event.target === falling) falling.remove();
@@ -2889,6 +2894,7 @@
 
     renderPlayerNames();
     document.addEventListener("visibilitychange", updatePokemonRain);
+    mobileRain.addEventListener("change", updatePokemonRain);
     reducedMotion.addEventListener("change", () => {
       if (reducedMotion.matches) $("pokemonRain").replaceChildren();
       updatePokemonRain();

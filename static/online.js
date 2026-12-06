@@ -45,6 +45,8 @@
     previousPeer?.destroy();
     seat = room = game = shownPhase = shownRound = preparing = undefined;
     sending = false;
+    $("enterOnline").disabled = false;
+    $("onlineEntryStatus").textContent = "";
     $("onlineEntry").classList.remove("hide");
     setRoomUI(false);
     for (const id of ["playAgain", "anotherMode"]) $(id).classList.remove("hide");
@@ -231,7 +233,7 @@
       message: message => receiveGuest(link, message)
     });
     links.add(link);
-    link.timer = setTimeout(() => link.pipe.close(), 20_000);
+    link.timer = setTimeout(() => link.pipe.close(), 35_000);
   }
 
   async function hostRoom(name, epoch) {
@@ -278,6 +280,7 @@
 
   async function joinPeer(name, code, epoch) {
     if (!/^[0-9]{8}$/.test(code)) throw new Error("Enter the eight-digit room code.");
+    $("onlineEntryStatus").textContent = "Contacting the room service…";
     const peer = await Peer.open();
     if (epoch !== roomEpoch) {
       peer.destroy();
@@ -287,7 +290,8 @@
       const link = { code, fail };
       guest = link;
       signaller = peer;
-      const timer = setTimeout(() => fail("Could not connect. Check the code and ask the host to keep the room open."), 20_000);
+      $("onlineEntryStatus").textContent = "Connecting to the host’s browser…";
+      let timer = setTimeout(() => fail("Could not establish a connection to the host. Check the code and try again."), 25_000);
       function fail(text) {
         if (guest !== link || seat) return;
         guest = signaller = undefined;
@@ -309,12 +313,15 @@
       if (!connection) return fail("Could not start the connection. Try again.");
       link.pipe = Peer.transport(connection, {
         open() {
+          clearTimeout(timer);
+          $("onlineEntryStatus").textContent = "Connected. Loading the room…";
+          timer = setTimeout(() => fail("The host’s browser did not send a room update. Ask the host to reopen the game."), 10_000);
           try { link.pipe.send({ type: "join", name }); } catch (error) { fail(error.message); }
         },
-        close() {
+        close(reason) {
           if (guest !== link) return;
           if (seat) disconnect("The host disconnected.");
-          else fail("Could not connect to the room. Try again.");
+          else fail(reason || "Could not connect to the room. Try again.");
         },
         message(message) {
           if (guest !== link) return;
