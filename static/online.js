@@ -6,7 +6,7 @@
   const drawing = $("avatarCanvas");
   const ink = drawing.getContext("2d");
   let pen;
-  let hasDrawing = false;
+  let pendingProfiles;
   const links = new Set();
   let authority;
   let guest;
@@ -27,7 +27,6 @@
 
   function clearDrawing() {
     ink.clearRect(0, 0, drawing.width, drawing.height);
-    hasDrawing = false;
     pen = undefined;
   }
 
@@ -55,7 +54,6 @@
       ink.lineTo(to.x, to.y);
       ink.stroke();
     }
-    hasDrawing = true;
   }
 
   drawing.addEventListener("pointerdown", event => {
@@ -77,7 +75,11 @@
   $("avatarClear").addEventListener("click", clearDrawing);
 
   function profile() {
-    return { name: $("lobbyName").value, avatar: hasDrawing ? drawing.toDataURL("image/png") : null };
+    const thumbnail = document.createElement("canvas");
+    thumbnail.width = thumbnail.height = 64;
+    thumbnail.getContext("2d").drawImage(drawing, 0, 0, 64, 64);
+    const name = $("lobbyName").value.trim() || room.players.find(player => player.id === room.me)?.name;
+    return { name, avatar: thumbnail.toDataURL("image/png") };
   }
 
   function avatarMarkup(player) {
@@ -99,6 +101,7 @@
 
   function disconnect(message) {
     roomEpoch += 1;
+    clearProfileRequest();
     const previousPeer = signaller;
     guest = authority = signaller = undefined;
     cancelRequest("The room closed.");
@@ -135,8 +138,9 @@
       $("copyRoomCode").classList.toggle("hide", !host);
       $("roomPlayers").replaceChildren(...room.players.map(player => {
         const line = document.createElement("li");
-        const label = player.name + (player.id === room.host ? " (host)" : "") + (player.id === room.me ? " (you)" : "");
-        line.innerHTML = avatarMarkup(player) + escapeHtml(label);
+        const role = player.id === room.host ? "Host" : "Player";
+        line.innerHTML = `${avatarMarkup(player)}<strong>${escapeHtml(player.name)}</strong>
+          <span class="room-player-role">${role}${player.id === room.me ? " · You" : ""}</span>`;
         return line;
       }));
     } else if (["setup", "modes", "preparing"].includes(room.phase)) {
@@ -242,6 +246,40 @@
       if (!link.member.departed && authority.room.players.includes(link.member)) Room.removePlayer(authority.room, link.member);
       publish();
     }
+    if (pendingProfiles?.peers.delete(link)) finishProfileRequest();
+  }
+
+  function clearProfileRequest() {
+    clearTimeout(pendingProfiles?.timer);
+    pendingProfiles = undefined;
+    $("startOnline").disabled = false;
+  }
+
+  function finishProfileRequest() {
+    if (!pendingProfiles || pendingProfiles.peers.size) return;
+    const details = pendingProfiles.host;
+    clearProfileRequest();
+    action("lock", details);
+  }
+
+  function startWithProfiles() {
+    if (!isHost() || room.phase !== "lobby" || pendingProfiles || sending || !$("onlineRename").reportValidity()) return;
+    const request = { id: ++requestId, peers: new Set([...links].filter(link => link.member)), host: profile() };
+    pendingProfiles = request;
+    $("startOnline").disabled = true;
+    status("Saving everyone’s profile…");
+    request.timer = setTimeout(() => {
+      clearProfileRequest();
+      status("A player’s profile did not arrive. Try starting again.");
+    }, 6000);
+    for (const link of request.peers) {
+      try {
+        link.pipe.send({ type: "profile-request", id: request.id });
+      } catch {
+        link.pipe.close();
+      }
+    }
+    finishProfileRequest();
   }
 
   function receiveGuest(link, message) {
@@ -249,11 +287,16 @@
     try {
       if (message.type === "join" && !link.member) {
         Room.requirePhase(authority.room, "lobby");
+        if (pendingProfiles) Room.problem(409, "The game is starting. Try again if the room stays open.");
         if (authority.room.players.length >= 4) Room.problem(409, "This room is full.");
         link.member = Room.join(authority.room, Room.playerName(message.name));
         clearTimeout(link.timer);
         publish();
         status(`${link.member.name} joined.`);
+      } else if (message.type === "profile" && pendingProfiles?.id === message.id && pendingProfiles.peers.has(link)) {
+        Room.act(authority.room, link.member, { action: "name", name: message.profile?.name, avatar: message.profile?.avatar });
+        pendingProfiles.peers.delete(link);
+        finishProfileRequest();
       } else if (message.type === "action" && link.member && Number.isSafeInteger(message.id)) {
         if (!message.payload || typeof message.payload !== "object") Room.problem(400, "Invalid room action.");
         Room.act(authority.room, link.member, message.payload);
@@ -348,7 +391,7 @@
   }
 
   async function joinPeer(name, code, epoch) {
-    if (!/^[0-9]{8}$/.test(code)) throw new Error("Enter the eight-digit room code.");
+    if (!/^[0-9]{6}$/.test(code)) throw new Error("Enter the six-digit room code.");
     $("onlineEntryStatus").textContent = "Contacting the room service…";
     const peer = await Peer.open();
     if (epoch !== roomEpoch) {
@@ -399,7 +442,10 @@
         },
         message(message) {
           if (guest !== link) return;
-          if (message.type === "ack" && pendingRequest?.id === message.id) {
+          if (message.type === "profile-request" && room?.phase === "lobby") {
+            try { link.pipe.send({ type: "profile", id: message.id, profile: profile() }); }
+            catch { status("Could not send your profile."); }
+          } else if (message.type === "ack" && pendingRequest?.id === message.id) {
             cancelRequest();
           } else if (message.type === "error") {
             if (!seat) fail(message.text);
@@ -492,7 +538,7 @@
     const kind = state.mode;
     const roster = BASE_FORM_GUESS_MODES.has(kind)
       ? pokedex.filter(p => p.isDefault ?? p.id === p.speciesId) : pokedex;
-    const session = { kind, current: rand(roster) };
+    const session = { kind, current: kind === "shiny" ? null : await prepareRoundPokemon(rand(roster), kind) };
     if (kind === "specific") session.stat = rand(state.settings.stats);
     let p = session.current;
     const clue = {};
@@ -504,8 +550,8 @@
         p = rand(roster);
         const shiny = await loadShinyArtwork(p);
         if (!shiny) continue;
-        Object.assign(clue, { title: p.display, image: shiny.regular, colour: shiny.regularColour });
-        Object.assign(answer, { shiny: shiny.shiny, colour: shiny.shinyColour });
+        Object.assign(clue, { title: p.display, image: shiny.regular, colour: shiny.regularColour, marker: shiny.marker });
+        Object.assign(answer, { shiny: shiny.shiny, colour: shiny.shinyColour, marker: shiny.shinyMarker });
         break;
       }
       if (!answer.colour) throw new Error("Shiny artwork could not be loaded.");
@@ -517,7 +563,7 @@
         clue.label = answer.target.label;
       }
     } else if (kind === "shadow") {
-      const image = await loadImage(p.sprite);
+      const image = p.spriteImage || await loadImage(p.sprite);
       const { canvas, ctx, size } = drawPokemonToCanvas(image, 220);
       ctx.globalCompositeOperation = "source-in";
       ctx.fillStyle = "#171d27";
@@ -541,7 +587,7 @@
       Object.assign(clue, { stats: p.stats, total: p.total, height: p.height, weight: p.weight, region: p.region,
         types: p.types.slice(0, 1), secondType: p.types.length > 1 });
     }
-    Object.assign(answer, { id: p.id, speciesId: p.speciesId });
+    Object.assign(answer, { id: p.id, speciesId: p.speciesId, sprite: p.sprite });
     return { clue, answer, questions };
   }
 
@@ -602,13 +648,14 @@
       $("prompt").innerHTML = `<div>${statBars({ stats })}<p>Total ${Number(clue.total)} · ${Number(clue.height)} m ·
         ${Number(clue.weight)} kg · ${escapeHtml(String(clue.region || "Unknown"))}</p>${typePills(types)}${clue.secondType ? " · ??? type" : ""}</div>`;
     } else {
-      const title = escapeHtml(String(clue.title || ""));
+      const name = String(clue.title || "");
+      const title = escapeHtml(name);
       const stage = mode === "shadow" ? " shadow" : mode === "pixel" ? " pixel" : "";
       const types = Array.isArray(clue.types) ? clue.types.filter(type => Object.hasOwn(TYPE_COLORS, type)) : [];
-      $("prompt").innerHTML = `<div><div class="sprite-stage${stage}">
-        <img crossorigin="anonymous" src="${safeImage(clue.image)}" alt="${title || "Pokémon clue"}"></div>
+      $("prompt").innerHTML = `<div class="${mode === "shiny" ? "shiny-clue" : ""}"><div class="sprite-stage${stage}">
+        ${markedSprite(safeImage(clue.image), name || "Pokémon clue", mode === "shiny" ? clue.marker : null)}</div>
         ${title ? `<h2>${title}</h2>` : ""}
-        ${mode === "shiny" ? `<p>Regular primary colour ${colourSwatch(safeColour(clue.colour))}</p>`
+        ${mode === "shiny" ? `<p>Marked pixel in the regular form ${colourSwatch(safeColour(clue.colour))}</p>`
           : types.length ? `<div class="pillbar">${typePills(types)}</div>` : ""}</div>`;
     }
   }
@@ -659,7 +706,7 @@
       roundResults: room.answered.map(id => ({ playerIndex: room.players.findIndex(p => p.id === id) }))
     };
     $("roundTitle").textContent = `Round ${room.number}${room.settings.rounds ? ` of ${room.settings.rounds}` : ""}`;
-    $("roundMeta").textContent = room.mode === "shiny" ? "What is the shiny form’s primary colour?"
+    $("roundMeta").textContent = room.mode === "shiny" ? "What colour is the marked pixel in the shiny form?"
       : game.flow === "classic" ? "Guess the value for this Pokémon." : "Identify the Pokémon from the clue.";
     renderHud();
     if (reset || changed || room.mode === "question") showPrompt();
@@ -689,13 +736,14 @@
 
   function reveal() {
     const answer = pokedex.find(p => p.id === room.answer.id);
-    const label = escapeHtml(answer?.display || `Pokédex #${room.answer.speciesId}`);
-    const image = safeImage(room.answer.shiny || answer?.sprite);
-    const actual = room.answer.colour ? `<p>Shiny primary colour ${colourSwatch(safeColour(room.answer.colour))}</p>`
+    const name = answer?.display || `Pokédex #${room.answer.speciesId}`;
+    const label = escapeHtml(name);
+    const image = safeImage(room.answer.shiny || room.answer.sprite || answer?.sprite);
+    const actual = room.answer.colour ? `<p>Marked shiny pixel ${colourSwatch(safeColour(room.answer.colour))}</p>`
       : room.answer.target ? `<p>Actual value: ${room.answer.target.value}</p>`
       : room.answer.stats ? `<p>${STAT_KEYS.map((stat, index) => `${STAT_LABELS[stat]} ${room.answer.stats[index]}`).join(" · ")}</p>` : "";
     $("feedback").innerHTML = `<div class="round-result">
-      <div class="answer-reveal"><img crossorigin="anonymous" src="${image}" alt=""><div><h3>${label}</h3>${actual}</div></div>
+      <div class="answer-reveal">${markedSprite(image, name, room.answer.marker)}<div><h3>${label}</h3>${actual}</div></div>
       <ul class="answer-list result-list">${room.results.map(result => {
         const player = room.players.find(p => p.id === result.id);
         const guess = result.guess;
@@ -703,7 +751,8 @@
           : Array.isArray(guess) ? guess.map(round).join(" · ") : pokedex.find(p => p.id === guess.id)?.display || `#${guess.speciesId}`;
         return `<li class="answer-row"><div class="result-line"><strong>${avatarMarkup(player)}${escapeHtml(player.name)}</strong>
           <span class="result-points">+${result.points} pts</span>${result.lostLife ? '<span class="result-life">-1 life</span>' : ""}</div>
-          <p>Guess: ${escapeHtml(String(guessLabel))}</p></li>`;
+          ${room.mode === "shiny" ? `<p>Picked colour ${colourSwatch(safeColour(guess))}</p>`
+            : `<p>Guess: ${escapeHtml(String(guessLabel))}</p>`}</li>`;
       }).join("")}</ul></div>`;
     $("feedback").classList.remove("hide");
   }
@@ -764,13 +813,8 @@
   $("onlineEntry").addEventListener("submit", enter);
   $("onlineBack").addEventListener("click", () => { cancelEntry(); status(); });
   $("copyRoomCode").addEventListener("click", copyRoomCode);
-  $("onlineRename").addEventListener("submit", event => {
-    event.preventDefault();
-    action("name", profile());
-  });
-  $("startOnline").addEventListener("click", () => {
-    if ($("onlineRename").reportValidity()) action("lock", profile());
-  });
+  $("onlineRename").addEventListener("submit", event => event.preventDefault());
+  $("startOnline").addEventListener("click", startWithProfiles);
   $("leaveOnline").addEventListener("click", leave);
   $("leaveOnlineResult").addEventListener("click", leave);
   $("setupBack").addEventListener("click", event => {

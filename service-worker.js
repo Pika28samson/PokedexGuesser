@@ -1,11 +1,11 @@
-const SHELL_CACHE = "pokedex-guesser-shell-v8";
+const SHELL_CACHE = "pokedex-guesser-shell-v12";
 const OFFLINE_CACHE = "pokedex-guesser-offline-v1";
 const appUrl = self.registration.scope;
 const shellUrls = [
   "./",
   "./static/online-score.js",
-  "./static/online.js",
-  "./static/online-room.js",
+  "./static/online.js?v=12",
+  "./static/online-room.js?v=10",
   "./static/online-webrtc.js",
   "./static/manifest.json",
   "./static/logo.png",
@@ -65,7 +65,21 @@ self.addEventListener("fetch", event => {
   }
   if (url.hostname === "raw.githubusercontent.com" &&
       /^\/PokeAPI\/sprites\/[^/]+\/sprites\/pokemon\//i.test(url.pathname)) {
-    event.respondWith(matchCached(OFFLINE_CACHE, request).then(response => response || fetch(request)));
+    let saved;
+    const response = (async () => {
+      const cached = await matchCached(OFFLINE_CACHE, request);
+      if (cached) return cached;
+      const sprite = await fetch(request);
+      if (sprite.ok && sprite.headers.get("Content-Type")?.startsWith("image/")) {
+        const copy = sprite.clone();
+        saved = caches.open(OFFLINE_CACHE)
+          .then(cache => cache.put(request, copy))
+          .catch(() => {});
+      }
+      return sprite;
+    })();
+    event.respondWith(response);
+    event.waitUntil(response.then(() => saved, () => {}));
   }
 });
 

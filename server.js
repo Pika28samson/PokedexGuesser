@@ -60,7 +60,7 @@ async function handle(req, res) {
     const player = join(room, name);
     return send(res, 200, { token: player.token, room: snapshot(room, player) });
   }
-  const match = /^\/api\/rooms\/([0-9]{8})$/.exec(url.pathname);
+  const match = /^\/api\/rooms\/([0-9]{6})$/.exec(url.pathname);
   if (match && ["GET", "POST"].includes(req.method)) {
     const body = req.method === "POST" ? await readBody(req) : null;
     const room = rooms.get(match[1]);

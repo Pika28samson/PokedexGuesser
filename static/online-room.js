@@ -52,8 +52,8 @@ function join(room, name) {
 
 function createRoom(name) {
   const digits = new Uint32Array(1);
-  do { crypto.getRandomValues(digits); } while (digits[0] >= 4_200_000_000);
-  const code = String(digits[0] % 100_000_000).padStart(8, "0");
+  do { crypto.getRandomValues(digits); } while (digits[0] >= 4_294_000_000);
+  const code = String(digits[0] % 1_000_000).padStart(6, "0");
   const room = { code, phase: "lobby", players: [], revision: 0, sequence: 0, seen: Date.now() };
   const host = join(room, name);
   room.host = host.id;
@@ -142,6 +142,7 @@ function openRound(room, body) {
     problem(400, "Could not prepare this clue.");
   }
   const answer = { id: body.answer.id, speciesId: body.answer.speciesId };
+  if (typeof body.answer.sprite === "string" && body.answer.sprite.length < 512) answer.sprite = body.answer.sprite;
   if (room.mode === "all") {
     const stats = body.answer.stats;
     if (!Array.isArray(stats) || stats.length !== 6 || !stats.every(integer)) problem(400, "Could not prepare the stats answer.");
@@ -154,10 +155,13 @@ function openRound(room, body) {
     answer.target = { value: target.value, tolerance: target.tolerance, exact: target.exact };
   }
   if (room.mode === "shiny") {
-    const { colour, shiny } = body.answer;
+    const { colour, shiny, marker } = body.answer;
     if (typeof colour !== "string" || !/^#[0-9a-f]{6}$/i.test(colour)) problem(400, "Invalid shiny clue.");
     answer.colour = colour;
     if (typeof shiny === "string" && shiny.length < 512) answer.shiny = shiny;
+    if ([marker?.x, marker?.y, marker?.aspect].every(Number.isFinite)) {
+      answer.marker = { x: marker.x, y: marker.y, aspect: marker.aspect };
+    }
   }
   const questions = new Map();
   if (room.mode === "question") {
