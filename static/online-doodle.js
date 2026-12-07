@@ -375,6 +375,7 @@
       const ids = nextState.doodle.gallery || [];
       const nextView = `${nextState.sequence}:${nextState.phase}:${ids.join(",")}:${nextState.doodle.participants.includes(nextState.me)}`;
       if (view !== nextView) {
+        const phaseChanged = !state || state.phase !== nextState.phase || state.sequence !== nextState.sequence;
         const remainingOrder = view?.startsWith(`${nextState.sequence}:ranking:`) ? order.filter(id => ids.includes(id)) : [];
         reset();
         view = nextView;
@@ -386,6 +387,7 @@
         if (["drawing", "final-guess"].includes(state.phase)) showDrawing();
         if (state.phase === "ranking") showRanking(ids);
         if (state.phase === "reveal") showReveal();
+        if (phaseChanged) resetCompactGameScroll();
       } else state = nextState;
 
       let skip = panel.querySelector(".doodle-skip");
