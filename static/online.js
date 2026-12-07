@@ -5,6 +5,7 @@
   const Peer = window.PokedexPeer;
   const drawing = $("avatarCanvas");
   const ink = drawing.getContext("2d");
+  const avatarStrokes = [];
   let pen;
   let pendingProfiles;
   const links = new Set();
@@ -24,6 +25,12 @@
   let deadlineTimer;
   let localDeadline;
   let clockDisplay;
+  const recap = new Map();
+  const emotes = new Map([
+    ["thumbs", ["Thumbs up", "emote_king_thumbs_up_01.webp"]], ["cry", ["Crying", "emote_king_cry.webp"]],
+    ["laugh", ["Laughing", "emote_king_laugh.webp"]], ["angry", ["Angry", "emote_king_angry.webp"]]
+  ]);
+  let lastEmote = -Infinity;
   const answerFields = ["classicAnswer", "shinyAnswer", "questionAnswer", "nameAnswer", "submitAnswer"];
   const isHost = () => Boolean(room && room.host === room.me);
   const canDoodle = () => isHost() && room.players.filter(player => !player.departed).length >= 3;
@@ -32,6 +39,8 @@
   function clearDrawing() {
     ink.clearRect(0, 0, drawing.width, drawing.height);
     pen = undefined;
+    avatarStrokes.length = 0;
+    $("avatarUndo").disabled = true;
   }
 
   function point(event) {
@@ -42,9 +51,7 @@
     };
   }
 
-  function drawStroke(from, to) {
-    const size = Number($("avatarSize").value);
-    const colour = $("avatarColour").value;
+  function drawStroke(from, to, { size, colour }) {
     ink.beginPath();
     if (from.x === to.x && from.y === to.y) {
       ink.fillStyle = colour;
@@ -64,18 +71,35 @@
     if (pen || event.button !== 0) return;
     const at = point(event);
     drawing.setPointerCapture(event.pointerId);
-    pen = { id: event.pointerId, at };
-    drawStroke(at, at);
+    const stroke = { size: Number($("avatarSize").value), colour: $("avatarColour").value, points: [at] };
+    avatarStrokes.push(stroke);
+    pen = { id: event.pointerId, at, stroke };
+    $("avatarUndo").disabled = true;
+    drawStroke(at, at, stroke);
   });
   drawing.addEventListener("pointermove", event => {
     if (pen?.id !== event.pointerId) return;
     const at = point(event);
-    drawStroke(pen.at, at);
+    pen.stroke.points.push(at);
+    drawStroke(pen.at, at, pen.stroke);
     pen.at = at;
   });
   for (const name of ["pointerup", "pointercancel", "lostpointercapture"]) {
-    drawing.addEventListener(name, event => { if (pen?.id === event.pointerId) pen = undefined; });
+    drawing.addEventListener(name, event => {
+      if (pen?.id !== event.pointerId) return;
+      pen = undefined;
+      $("avatarUndo").disabled = false;
+    });
   }
+  $("avatarUndo").addEventListener("click", () => {
+    if (pen || !avatarStrokes.length) return;
+    avatarStrokes.pop();
+    ink.clearRect(0, 0, drawing.width, drawing.height);
+    for (const stroke of avatarStrokes) {
+      stroke.points.forEach((at, i) => drawStroke(stroke.points[i - 1] || at, at, stroke));
+    }
+    $("avatarUndo").disabled = !avatarStrokes.length;
+  });
   $("avatarClear").addEventListener("click", clearDrawing);
 
   function profile() {
@@ -101,7 +125,14 @@
     $("leaderboardBack").classList.remove("hide");
     $("turnTimeField").classList.toggle("hide", !active);
     $("turnSeconds").disabled = !active;
+    $("roomEmotes").classList.toggle("hide", !active);
     if (!active) {
+      recap.clear();
+      $("roomEmotes").open = false;
+      $("emoteStream").replaceChildren();
+      $("onlinePhase").classList.add("hide");
+      $("onlineRecap").classList.add("hide");
+      $("gameOverTitle").textContent = "Game over";
       $("turnSeconds").value = 60;
       $("doodleMode").classList.add("hide");
     }
@@ -153,6 +184,22 @@
     room = state;
     shownPhase = state.phase;
     updateClock(state.doodle?.secondsLeft ?? state.secondsLeft);
+    if (room.settings?.turnSeconds === 0 && ["guessing", "picking", "drawing", "final-guess", "ranking"].includes(room.phase)) {
+      $("roundTimer").textContent = "Untimed";
+      $("roundTimer").classList.remove("hide");
+    }
+    const phase = {
+      preparing: ["Preparing", "draw"], picking: ["Choose Pokémon", "draw"], countdown: ["Get ready", "draw"],
+      preview: ["Preview", "draw"], drawing: [room.doodle?.drawer && room.doodle.drawer !== room.me ? "Guess" : "Draw", "draw"],
+      guessing: ["Guess", "guess"], "final-guess": ["Final guess", "guess"], ranking: ["Vote", "reveal"], reveal: ["Reveal", "reveal"]
+    }[room.phase];
+    $("onlinePhase").classList.toggle("hide", !phase);
+    if (phase) {
+      $("onlinePhase").textContent = phase[0];
+      $("onlinePhase").dataset.tone = phase[1];
+    }
+    if (changed && room.phase === "preparing" && room.number === 1) recap.clear();
+    if (room.phase === "reveal" && !recap.has(room.sequence)) rememberRound();
     const host = isHost();
     if (room.phase === "lobby") {
       if (changed) {
@@ -163,6 +210,9 @@
       $("roomCode").textContent = room.code;
       $("startOnline").classList.toggle("hide", !host);
       $("copyRoomCode").classList.toggle("hide", !host);
+      $("copyRoomLink").classList.toggle("hide", !host);
+      $("roomInvite").classList.toggle("hide", !host);
+      if (host && changed) $("roomInvite").open = false;
       $("roomPlayers").replaceChildren(...room.players.filter(player => !player.departed).map(player => {
         const line = document.createElement("li");
         const role = player.id === room.host ? "Host" : "Player";
@@ -303,7 +353,7 @@
   function relayInk(painter, payload) {
     const current = authority.room;
     if (current.mode !== "gartic" || current.phase !== "drawing") return;
-    const message = { type: "ink", sequence: payload.sequence, strokes: payload.strokes };
+    const message = { type: "ink", sequence: payload.sequence, strokes: payload.strokes, undoTo: payload.undoTo };
     for (const link of [...links]) {
       if (!link.member || link.member.id === painter.id) continue;
       // Drawings can be recovered from the full snapshot on the next phase change.
@@ -312,9 +362,9 @@
     if (painter.id !== authority.player.id) doodle.drawLive(message);
   }
 
-  function sendInk(sequence, strokes) {
+  function sendInk(sequence, update) {
     if (!seat || room.sequence !== sequence || room.phase !== "drawing") return;
-    const payload = { action: "ink", sequence, strokes };
+    const payload = { action: "ink", sequence, ...update };
     if (authority) {
       const phase = authority.room.phase;
       try {
@@ -392,6 +442,8 @@
         if (message.payload?.action !== "ink") return;
         Room.act(authority.room, link.member, message.payload);
         relayInk(link.member, message.payload);
+      } else if (message.type === "emote" && link.member) {
+        relayEmote(link.member, message.emote);
       } else if (message.type === "action" && link.member && Number.isSafeInteger(message.id)) {
         if (!message.payload || typeof message.payload !== "object") Room.problem(400, "Invalid room action.");
         const revision = authority.room.revision;
@@ -414,7 +466,7 @@
   }
 
   function acceptConnection(connection) {
-    if (!authority || connection.label !== "pokedex-room-v6") {
+    if (!authority || connection.label !== "pokedex-room-v8") {
       connection.close();
       return;
     }
@@ -502,7 +554,7 @@
         if (error.type === "peer-unavailable") fail("Room not found. Check the code and try again.");
         else fail("Could not connect to the room. Try again.");
       });
-      const connection = peer.connect(Peer.roomId(code), { label: "pokedex-room-v6", reliable: true });
+      const connection = peer.connect(Peer.roomId(code), { label: "pokedex-room-v8", reliable: true });
       if (!connection) throw new Error("Could not start the connection. Try again.");
       return Peer.transport(connection, handlers);
     }, () => {
@@ -546,6 +598,8 @@
             cancelRequest(undefined, message.result);
           } else if (message.type === "ink" && seat) {
             doodle.drawLive(message);
+          } else if (message.type === "emote" && seat) {
+            showEmote(message.player, message.emote);
           } else if (message.type === "error") {
             if (!seat) fail(message.text);
             else if (pendingRequest?.id === message.id) cancelRequest(message.text);
@@ -582,6 +636,53 @@
         selection.addRange(range);
       }
       status("Copy the room code shown above.");
+    }
+  }
+
+  function inviteLink() {
+    const url = new URL(location.href);
+    url.search = "";
+    url.hash = "";
+    url.searchParams.set("room", room.code);
+    return url.href;
+  }
+
+  function showInvite() {
+    if (!isHost()) return;
+    const link = inviteLink();
+    $("inviteUrl").href = link;
+    const hasQr = window.PokedexInviteQR.draw($("inviteQr"), link);
+    $("inviteQr").classList.toggle("hide", !hasQr);
+    $("inviteQrUnavailable").classList.toggle("hide", hasQr);
+  }
+
+  function showEmote(id, emote) {
+    const player = room?.players.find(member => member.id === id);
+    const info = emotes.get(emote);
+    if (!player || !info) return;
+    const [title, file] = info;
+    const stream = $("emoteStream");
+    const card = document.createElement("div");
+    card.className = "emote-pop";
+    const picture = document.createElement("img");
+    picture.src = `./static/${file}`;
+    picture.alt = title;
+    const name = document.createElement("span");
+    name.textContent = player.name;
+    card.append(picture, name);
+    while (stream.children.length >= 3) stream.firstElementChild.remove();
+    stream.append(card);
+    setTimeout(() => card.remove(), 3000);
+  }
+
+  function relayEmote(player, emote) {
+    const now = Date.now();
+    if (!emotes.has(emote) || player.departed || now - (player.lastEmote ?? -Infinity) < 900) return;
+    player.lastEmote = now;
+    showEmote(player.id, emote);
+    for (const link of links) {
+      if (!link.member) continue;
+      try { link.pipe.send({ type: "emote", player: player.id, emote }); } catch { continue; }
     }
   }
 
@@ -644,11 +745,13 @@
       const count = 4;
       if (pool.length < count) throw new Error("The Pokémon roster is too small.");
       const options = [];
+      const pokemonIds = [];
       while (options.length < count) {
         const [pokemon] = pool.splice(Math.floor(Math.random() * pool.length), 1);
         options.push(pokemon.display);
+        pokemonIds.push(pokemon.id);
       }
-      return { options };
+      return { options, pokemonIds };
     }
     const roster = BASE_FORM_GUESS_MODES.has(kind)
       ? pokedex.filter(p => p.isDefault ?? p.id === p.speciesId) : pokedex;
@@ -862,9 +965,14 @@
     const actual = room.answer.colour ? `<p>Marked shiny pixel ${colourSwatch(safeColour(room.answer.colour))}</p>`
       : room.answer.target ? `<p>Actual value: ${room.answer.target.value}</p>`
       : room.answer.stats ? `<p>${STAT_KEYS.map((stat, index) => `${STAT_LABELS[stat]} ${room.answer.stats[index]}`).join(" · ")}</p>` : "";
+    const ranked = [...room.results].sort((a, b) => b.points - a.points);
+    const bestPoints = ranked[0]?.points;
+    const topNames = bestPoints > 0 ? ranked.filter(result => result.points === bestPoints)
+      .map(result => room.players.find(player => player.id === result.id)?.name).filter(Boolean) : [];
     $("feedback").innerHTML = `<div class="round-result">
       <div class="answer-reveal">${markedSprite(image, name, room.answer.marker)}<div><h3>${label}</h3>${actual}</div></div>
-      <ul class="answer-list result-list">${room.results.map(result => {
+      ${topNames.length ? `<p class="round-highlight"><strong>Round best</strong> ${escapeHtml(topNames.join(", "))} · ${bestPoints} pts</p>` : ""}
+      <ul class="answer-list result-list">${ranked.map(result => {
         const player = room.players.find(p => p.id === result.id);
         const guess = result.guess;
         const guessLabel = result.timedOut ? "Time ran out" : typeof guess === "string" ? guess : typeof guess === "number" ? round(guess)
@@ -882,12 +990,35 @@
     game = undefined;
     const players = room.players.filter(player => !player.departed).sort((a, b) => b.score - a.score);
     const best = players[0]?.score;
+    $("gameOverTitle").textContent = "Group recap";
+    renderRecap(players.filter(player => player.score === best));
     $("finalScores").innerHTML = players.map(player =>
       `<div class="answer-row"><div class="result-line"><strong>${avatarMarkup(player)}${escapeHtml(player.name)}${player.score === best ? " · Winner" : ""}</strong>
         <span class="result-points">${player.score} pts</span></div></div>`).join("");
     for (const id of ["playAgain", "anotherMode"]) $(id).classList.toggle("hide", !isHost());
     screen("gameOverScreen");
     if (!isHost()) status("Waiting for the host to start another game.");
+  }
+
+  function rememberRound() {
+    const results = room.doodle?.results ?? room.results ?? [];
+    const best = [...results].sort((a, b) => b.points - a.points)[0];
+    const artId = room.mode === "gartic" ? room.doodle.drawer : room.doodle?.gallery?.[0];
+    recap.set(room.sequence, { number: room.number, best, art: room.doodle?.drawings?.[artId], prompt: room.doodle?.prompt });
+  }
+
+  function renderRecap(winners) {
+    const highlights = [...recap.values()];
+    const highlight = highlights.filter(entry => entry.best?.points > 0).sort((a, b) => b.best.points - a.best.points)[0];
+    const picture = [...highlights].reverse().find(entry => entry.art?.length);
+    const name = room.players.find(player => player.id === highlight?.best.id)?.name;
+    const panel = $("onlineRecap");
+    panel.innerHTML = `<div class="recap-grid"><div><strong>${winners.length === 1 ? "Winner" : "Joint winners"}</strong>
+      <span>${escapeHtml(winners.map(player => player.name).join(", "))}</span></div><div><strong>Rounds revealed</strong><span>${highlights.length}</span></div>
+      ${highlight ? `<div><strong>${room.mode === "shiny" ? "Closest Shiny guess" : "Biggest round score"}</strong><span>${escapeHtml(name || "Player")} · ${highlight.best.points} pts · Round ${highlight.number}</span></div>` : ""}</div>
+      ${picture ? `<div class="recap-art"><strong>${escapeHtml(picture.prompt)} · Round ${picture.number}</strong><canvas class="doodle-canvas" width="640" height="400" aria-label="Drawing from the game"></canvas></div>` : ""}`;
+    if (picture) window.PokedexDoodle.paint(panel.querySelector("canvas"), picture.art);
+    panel.classList.remove("hide");
   }
 
   async function submit() {
@@ -934,6 +1065,22 @@
   $("onlineEntry").addEventListener("submit", enter);
   $("onlineBack").addEventListener("click", () => { cancelEntry(); status(); });
   $("copyRoomCode").addEventListener("click", copyRoomCode);
+  $("copyRoomLink").addEventListener("click", async () => {
+    if (!isHost()) return;
+    try { await navigator.clipboard.writeText(inviteLink()); status("Invite link copied."); }
+    catch { $("roomInvite").open = true; showInvite(); status("Copy the invite link from the QR section."); }
+  });
+  $("roomInvite").addEventListener("toggle", () => { if ($("roomInvite").open) showInvite(); });
+  $("emoteOptions").innerHTML = [...emotes].map(([id, [title, file]]) =>
+    `<button type="button" data-emote="${id}" aria-label="${title}"><img alt="" src="./static/${file}"></button>`).join("");
+  $("emoteOptions").addEventListener("click", event => {
+    const emote = event.target.closest("[data-emote]")?.dataset.emote;
+    if (!emotes.has(emote) || !seat || performance.now() - lastEmote < 900) return;
+    lastEmote = performance.now();
+    $("roomEmotes").open = false;
+    if (authority) relayEmote(authority.player, emote);
+    else try { guest.pipe.send({ type: "emote", emote }); } catch (error) { status(error.message); }
+  });
   $("onlineRename").addEventListener("submit", event => event.preventDefault());
   $("startOnline").addEventListener("click", startWithProfiles);
   $("leaveOnline").addEventListener("click", leave);
@@ -964,5 +1111,12 @@
     next: () => isHost() && action("next", { sequence: room.sequence }),
     leaveResults: destination => isHost() && action(destination === "replay" ? "again" : "modes")
   };
+
+  const invitedRoom = new URLSearchParams(location.search).get("room");
+  if (/^\d{6}$/.test(invitedRoom || "")) {
+    screen("onlineScreen");
+    chooseEntry(true);
+    $("joinCode").value = invitedRoom;
+  }
 
 })();

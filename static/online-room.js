@@ -93,7 +93,8 @@ function revealWhenReady(room) {
 }
 
 function startClock(room, seconds = room.settings.turnSeconds) {
-  room.round.deadline = Date.now() + seconds * 1000;
+  if (seconds > 0) room.round.deadline = Date.now() + seconds * 1000;
+  else delete room.round.deadline;
 }
 
 function nextQuestionPlayer(room, previous) {
@@ -239,13 +240,17 @@ function openDoodle(room, body) {
   if (!Array.isArray(options) || options.length !== (gartic ? 4 : 1) ||
       !options.every(name => typeof name === "string" && name.length <= 80 && nameKey(name)) ||
       new Set(options.map(nameKey)).size !== options.length ||
-      (!gartic && (!integer(body.pokemonId) || body.pokemonId < 1))) problem(400, "Could not prepare the drawing prompts.");
+      (gartic ? !Array.isArray(body.pokemonIds) || body.pokemonIds.length !== options.length ||
+        !body.pokemonIds.every(id => integer(id) && id > 0) : !integer(body.pokemonId) || body.pokemonId < 1)) {
+    problem(400, "Could not prepare the drawing prompts.");
+  }
   const participants = room.players.filter(player => !player.departed && player.lives !== 0).map(player => player.id);
   if (participants.length < 3) return finishGame(room);
   const drawer = gartic ? participants[Math.floor(Math.random() * participants.length)] : undefined;
   room.round = { doodle: true, participants, drawer, options, prompt: gartic ? undefined : options[0],
     pokemonId: gartic ? undefined : body.pokemonId, drawings: new Map(), ready: new Set(), ballots: new Map(), results: [] };
   if (gartic) {
+    room.round.pokemonIds = body.pokemonIds;
     room.round.attempts = new Map();
     room.round.finalAttempts = new Set();
   }
@@ -262,6 +267,7 @@ function doodleSnapshot(room, player) {
   const reveal = room.phase === "reveal";
   const gartic = room.mode === "gartic";
   const isDrawer = player.id === round.drawer;
+  const canSeePreview = !gartic || isDrawer;
   const showGallery = !gartic && (room.phase === "ranking" || reveal);
   const eligibleIds = showGallery && !reveal ? new Set(doodleMembers(room).map(member => member.id)) : null;
   const gallery = showGallery ? [...round.gallery].filter(([, id]) => !eligibleIds || eligibleIds.has(id)) : [];
@@ -270,8 +276,8 @@ function doodleSnapshot(room, player) {
     options: isDrawer && room.phase === "picking" ? round.options : undefined,
     prompt: (!gartic && room.phase !== "countdown") || isDrawer || reveal ? round.prompt : undefined,
     ready: [...round.ready], voted: [...round.ballots.keys()],
-    pokemonId: showGallery || room.phase === "preview" ? round.pokemonId : undefined,
-    previewSpriteId: room.phase === "countdown" ? round.pokemonId : undefined,
+    pokemonId: showGallery || (canSeePreview && room.phase === "preview") ? round.pokemonId : undefined,
+    previewSpriteId: canSeePreview && room.phase === "countdown" ? round.pokemonId : undefined,
     gallery: showGallery ? gallery.map(([drawing]) => drawing) : undefined,
     ownDrawing: gallery.find(([, id]) => id === player.id)?.[0],
     drawings: showGallery ? Object.fromEntries(gallery.map(([drawing, id]) => [drawing, round.drawings.get(id) || []]))
@@ -279,6 +285,7 @@ function doodleSnapshot(room, player) {
     attempts: round.attempts?.get(player.id) || 0,
     finalUsed: round.finalAttempts?.has(player.id) || false,
     solved: gartic && round.results.some(result => result.id === player.id && player.id !== round.drawer),
+    firstGuesser: round.firstGuesser,
     results: reveal ? round.results : undefined
   };
 }
@@ -286,8 +293,14 @@ function doodleSnapshot(room, player) {
 function pickDoodle(room, choice) {
   const round = room.round;
   round.prompt = round.options[choice];
-  room.phase = "drawing";
-  startClock(room);
+  round.pokemonId = round.pokemonIds[choice];
+  room.phase = "countdown";
+  startClock(room, 3);
+}
+
+function advanceDoodlePreview(room) {
+  room.phase = room.phase === "countdown" ? "preview" : "drawing";
+  startClock(room, room.phase === "preview" ? 5 : room.settings.turnSeconds);
 }
 
 function rankDoodles(room) {
@@ -352,12 +365,12 @@ function doodleProgress(room, expired = false) {
         round.results.some(result => result.id === player.id))) finishGartic(room);
     } else if (!drawerPresent || members.length < 3 || expired) {
       if (room.phase === "drawing") startGarticFinalGuess(room);
-      else if (drawerPresent && members.length >= 3) pickDoodle(room, 0);
-      else finishGartic(room);
+      else if (!drawerPresent || members.length < 3) finishGartic(room);
+      else if (room.phase === "picking") pickDoodle(room, 0);
+      else advanceDoodlePreview(room);
     }
   } else if (["countdown", "preview"].includes(room.phase) && expired && members.length >= 3) {
-    room.phase = room.phase === "countdown" ? "preview" : "drawing";
-    startClock(room, room.phase === "preview" ? 5 : room.settings.turnSeconds);
+    advanceDoodlePreview(room);
   } else if ((room.phase !== "ranking" && members.length < 3) ||
       (room.phase === "drawing" && (expired || members.every(player => round.ready.has(player.id))))) {
     const shuffled = members.map(player => player.id);
@@ -391,12 +404,15 @@ function doodleAction(room, player, body) {
       requirePhase(room, "drawing");
       if ((gartic && !drawer) || round.ready.has(player.id)) problem(409, "Drawing is locked.");
       const strokes = body.strokes;
-      if (strokes === null) round.drawings.delete(player.id);
+      const saved = round.drawings.get(player.id) || [];
+      if (body.undoTo !== undefined) {
+        if (strokes !== undefined || !integer(body.undoTo) || body.undoTo > saved.length) problem(400, "Invalid undo position.");
+        saved.length = body.undoTo;
+      } else if (strokes === null) round.drawings.delete(player.id);
       else {
         if (!Array.isArray(strokes) || strokes.length < 1 || strokes.length > 64 || !strokes.every(stroke =>
           Array.isArray(stroke) && stroke.length === 6 && stroke.every(integer) && stroke[0] < inkColours.length &&
           stroke[1] >= 1 && stroke[1] <= 40 && stroke.slice(2).every(value => value <= 1000))) problem(400, "Invalid drawing update.");
-        const saved = round.drawings.get(player.id) || [];
         if (saved.length + strokes.length > maxStrokes) problem(409, "This canvas has reached its drawing limit.");
         saved.push(...strokes);
         round.drawings.set(player.id, saved);
@@ -429,9 +445,12 @@ function doodleAction(room, player, body) {
       if (final) round.finalAttempts.add(player.id);
       const correct = nameKey(body.guess) === nameKey(round.prompt);
       if (correct) {
-        if (!final) round.basePoints = 50 + Math.round(100 * Math.min(1, secondsLeft(round) / room.settings.turnSeconds));
+        if (!final) round.basePoints = room.settings.turnSeconds ? 50 + Math.round(100 * Math.min(1, secondsLeft(round) / room.settings.turnSeconds)) : 150;
         awardGartic(room, player, final ? 60 : Math.min(40, Math.max(0, attempts - 2) * 10));
-        if (!final) startGarticFinalGuess(room);
+        if (!final) {
+          round.firstGuesser = player.id;
+          startGarticFinalGuess(room);
+        }
       }
       if (final || correct) {
         doodleProgress(room);
@@ -515,7 +534,7 @@ function act(room, player, body) {
       requirePhase(room, "setup");
       requireMode(room, room.mode);
       const turnSeconds = body.turnSeconds ?? 60;
-      if (!integer(body.lives) || !integer(body.rounds) || !integer(turnSeconds) || turnSeconds < 5 || turnSeconds > 600) problem(400, "Enter valid game settings and a turn time from 5 to 600 seconds.");
+      if (!integer(body.lives) || !integer(body.rounds) || !integer(turnSeconds) || (turnSeconds !== 0 && turnSeconds < 5) || turnSeconds > 600) problem(400, "Enter valid settings. Turn time must be 0 for unlimited or 5 to 600 seconds.");
       room.settings = { lives: body.lives, rounds: body.rounds, turnSeconds, stats: room.stats };
       startGame(room);
       break;

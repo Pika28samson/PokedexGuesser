@@ -16,6 +16,8 @@ const files = new Map([
   ["/static/online-room.js", ["static/online-room.js", "text/javascript"]],
   ["/static/online-webrtc.js", ["static/online-webrtc.js", "text/javascript"]],
   ["/static/online-doodle.js", ["static/online-doodle.js", "text/javascript"]],
+  ["/static/invite-qr.js", ["static/invite-qr.js", "text/javascript"]],
+  ...["thumbs_up_01", "cry", "laugh", "angry"].map(name => [`/static/emote_king_${name}.webp`, [`static/emote_king_${name}.webp`, "image/webp"]]),
   ["/static/manifest.json", ["static/manifest.json", "application/manifest+json"]],
   ...["logo", "icon-192", "icon-512"].map(name => [`/static/${name}.png`, [`static/${name}.png`, "image/png"]])
 ]);

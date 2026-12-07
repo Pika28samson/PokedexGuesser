@@ -40,7 +40,9 @@
     let size = 6;
     let batch = [];
     let batchTimer;
-    let strokeCount = 0;
+    let strokes = [];
+    let brushStarts = [];
+    let liveStrokes = [];
     let order = [];
     let submitting = false;
 
@@ -50,7 +52,9 @@
       batchTimer = undefined;
       batch = [];
       order = [];
-      strokeCount = 0;
+      strokes = [];
+      brushStarts = [];
+      liveStrokes = [];
       pointer = canvas = view = state = undefined;
       submitting = false;
       panel.replaceChildren();
@@ -64,22 +68,23 @@
       clearTimeout(batchTimer);
       batchTimer = undefined;
       if (!batch.length) return;
-      const strokes = batch;
+      const pending = batch;
       batch = [];
-      sendInk(state.sequence, strokes);
+      sendInk(state.sequence, { strokes: pending });
     }
 
     function bindCanvas() {
       canvas.dataset.editable = "true";
+      const undo = $("doodleUndo");
       const position = event => {
         const box = canvas.getBoundingClientRect();
         return [Math.round(1000 * clamp((event.clientX - box.left) / box.width, 0, 1)),
           Math.round(1000 * clamp((event.clientY - box.top) / box.height, 0, 1))];
       };
       const add = (from, to) => {
-        if (strokeCount >= maxStrokes) return status("This canvas is full. Clear it to keep drawing.");
+        if (strokes.length >= maxStrokes) return status("This canvas is full. Undo a stroke or clear it to keep drawing.");
         const stroke = [colour, size, ...from, ...to];
-        strokeCount += 1;
+        strokes.push(stroke);
         paint(canvas, [stroke]);
         batch.push(stroke);
         if (batch.length >= 64) flush();
@@ -87,9 +92,12 @@
       };
       canvas.addEventListener("pointerdown", event => {
         if (event.button !== 0 || pointer || submitting || state.doodle.ready.includes(state.me)) return;
+        if (strokes.length >= maxStrokes) return status("This canvas is full. Undo a stroke or clear it to keep drawing.");
         const at = position(event);
         canvas.setPointerCapture(event.pointerId);
         pointer = { id: event.pointerId, at };
+        brushStarts.push(strokes.length);
+        undo.disabled = true;
         add(at, at);
       });
       canvas.addEventListener("pointermove", event => {
@@ -104,6 +112,7 @@
           if (pointer?.id !== event.pointerId) return;
           pointer = undefined;
           flush();
+          undo.disabled = !brushStarts.length || state.doodle.ready.includes(state.me);
         });
       }
       panel.querySelector(".doodle-palette").addEventListener("click", event => {
@@ -113,13 +122,25 @@
         for (const swatch of panel.querySelectorAll("[data-ink]")) swatch.setAttribute("aria-pressed", String(swatch === button));
       });
       panel.querySelector("#doodleSize").addEventListener("input", event => { size = event.target.valueAsNumber; });
+      undo.addEventListener("click", () => {
+        if (pointer || !brushStarts.length) return;
+        flush();
+        strokes.length = brushStarts.pop();
+        paint(canvas, null);
+        paint(canvas, strokes);
+        sendInk(state.sequence, { undoTo: strokes.length });
+        undo.disabled = !brushStarts.length;
+      });
       panel.querySelector("#doodleClear").addEventListener("click", () => {
         clearTimeout(batchTimer);
         batchTimer = undefined;
         batch = [];
-        strokeCount = 0;
+        pointer = undefined;
+        strokes = [];
+        brushStarts = [];
+        undo.disabled = true;
         paint(canvas, null);
-        sendInk(state.sequence, null);
+        sendInk(state.sequence, { strokes: null });
       });
     }
 
@@ -134,18 +155,24 @@
     function showDrawing() {
       const { gartic, draw, guess } = permissions();
       const final = state.phase === "final-guess";
+      const guessForm = guess ? `<form class="doodle-guess">
+          <div class="autocomplete"><input maxlength="80" autocomplete="off" autocapitalize="none" aria-label="Search Pokémon" placeholder="Search by Pokémon name or Pokédex number" required>
+          <div class="suggestions"></div></div><button class="primary">${final ? "Submit final guess" : "Guess"}</button>
+        </form><p class="doodle-guess-feedback" role="status"></p>` : "";
+      const announcement = final && state.doodle.firstGuesser
+        ? `<p class="doodle-announcement" role="alert">${escapeHtml(playerName(state.doodle.firstGuesser))} guessed the Pokémon!</p>`
+        : "";
       panel.innerHTML = `<h3>${final ? "Final guess" : gartic ? draw ? `Draw ${escapeHtml(state.doodle.prompt)}` : `${escapeHtml(playerName(state.doodle.drawer))} is drawing`
         : `Draw ${escapeHtml(state.doodle.prompt)} from memory`}</h3>
+        ${announcement}${final && guess ? `<p>You have one final guess before the timer runs out.</p>${guessForm}` : ""}
+        ${gartic && state.doodle.drawer !== state.me && state.doodle.participants.includes(state.me) ? '<p class="doodle-guess-count" role="status"></p>' : ""}
         ${!gartic && !draw ? "<p>Drawings will be revealed when the drawing phase ends.</p>" : canvasMarkup}
         ${draw ? `<div class="doodle-toolbar doodle-palette" aria-label="Drawing colours">${inkColours.map((ink, i) =>
           `<button class="doodle-ink" type="button" data-ink="${i}" style="background:${ink}" aria-label="${colourNames[i]}" aria-pressed="${i === colour}"></button>`).join("")}</div>
           <div class="doodle-toolbar"><label for="doodleSize">Brush size <input id="doodleSize" type="range" min="1" max="40" value="${size}"></label>
+          <button id="doodleUndo" type="button" disabled>Undo</button>
           <button id="doodleClear" type="button">Clear</button>${gartic ? "" : '<button class="primary" id="doodleReady" type="button">Ready</button>'}</div>` : ""}
-        ${guess ? `<form class="doodle-guess">
-          <div class="autocomplete"><input maxlength="80" autocomplete="off" autocapitalize="none" aria-label="Search Pokémon" placeholder="Search by Pokémon name or Pokédex number" required>
-          <div class="suggestions"></div></div><button class="primary">Guess</button>
-          </form><p class="doodle-guess-feedback" role="status"></p>` : ""}
-        ${gartic && state.doodle.drawer !== state.me && state.doodle.participants.includes(state.me) ? '<p class="doodle-guess-count" role="status"></p>' : ""}`;
+        ${final ? "" : guessForm}`;
       canvas = panel.querySelector("canvas");
       if (draw) bindCanvas();
       $("doodleReady")?.addEventListener("click", async event => {
@@ -261,14 +288,17 @@
 
     function showPreview() {
       if (state.phase === "countdown") {
-        panel.innerHTML = "<h3>Get ready</h3><p>The Pokémon will appear when the countdown ends.</p>";
+        const canSeeSprite = Boolean(state.doodle.previewSpriteId);
+        panel.innerHTML = canSeeSprite ? "<h3>Get ready</h3><p>The Pokémon will appear when the countdown ends.</p>"
+          : "<h3>Get ready to guess</h3><p>The drawer will preview the Pokémon first.</p>";
+        if (!canSeeSprite) return;
         const image = new Image();
         image.crossOrigin = "anonymous";
         image.src = `${SPRITE_ROOT}other/official-artwork/${state.doodle.previewSpriteId}.png`;
-      } else {
+      } else if (state.doodle.pokemonId) {
         panel.innerHTML = `<h3>Memorise ${escapeHtml(state.doodle.prompt)}</h3>${referenceArtwork()}`;
         loadReference();
-      }
+      } else panel.innerHTML = "<h3>The drawer is studying the Pokémon</h3>";
     }
 
     function showRanking(ids) {
@@ -305,14 +335,35 @@
     function showReveal() {
       const { gartic } = permissions();
       const ids = gartic ? [state.doodle.drawer] : state.doodle.gallery;
-      panel.innerHTML = `<h3>${escapeHtml(state.doodle.prompt)}</h3>${gartic ? "" : referenceArtwork()}${gallery(ids, false)}
+      panel.innerHTML = `<h3>${escapeHtml(state.doodle.prompt)}</h3>${gartic ? "" : referenceArtwork()}
+        ${ids.length ? `<div>${canvasMarkup}</div><div class="reveal-controls">
+          <button type="button" id="previousDrawing" ${ids.length < 2 ? "hidden" : ""}>Previous</button>
+          <output id="drawingCaption" aria-live="polite"></output>
+          <button type="button" id="nextDrawing" ${ids.length < 2 ? "hidden" : ""}>Next drawing</button>
+        </div>` : ""}
         ${gartic ? `<p>${state.doodle.results.length > 1 ? `${state.doodle.results.length - 1} correct ${state.doodle.results.length === 2 ? "guess" : "guesses"}` : "No correct guess."}</p>` : ""}
         <ul class="answer-list result-list">${state.doodle.results.map(result => `<li class="answer-row"><div class="result-line">
           <strong>${escapeHtml(playerName(result.id))}</strong>${result.points ? `<span class="result-points">+${result.points} pts</span>` : ""}
-          ${result.deduction ? `<span>${result.deduction}% deduction</span>` : ""}
           ${result.lostLife ? '<span class="result-life">−1 life</span>' : ""}</div></li>`).join("")}</ul>
         ${isHost() ? `<button class="primary" id="doodleNext" type="button">${state.last ? "View results" : "Next round"}</button>` : ""}`;
-      drawGallery(ids);
+      loadReference();
+      if (ids.length) {
+        const picture = panel.querySelector("canvas");
+        let index = 0;
+        function showDrawingAt(position) {
+          index = position;
+          const id = ids[index];
+          paint(picture, null);
+          paint(picture, state.doodle.drawings?.[id] || []);
+          $("drawingCaption").textContent = gartic ? `${playerName(id)}’s drawing`
+            : `Drawing ${index + 1} of ${ids.length}${id === state.doodle.ownDrawing ? " · Yours" : ""}`;
+          $("previousDrawing").disabled = index === 0;
+          $("nextDrawing").disabled = index === ids.length - 1;
+        }
+        $("previousDrawing").addEventListener("click", () => showDrawingAt(index - 1));
+        $("nextDrawing").addEventListener("click", () => showDrawingAt(index + 1));
+        showDrawingAt(0);
+      }
       $("doodleNext")?.addEventListener("click", () => send("next"));
     }
 
@@ -337,10 +388,12 @@
       if (["drawing", "final-guess"].includes(state.phase)) {
         const { draw, gartic } = permissions();
         if (gartic && !draw && canvas) {
+          liveStrokes = [...(state.doodle.drawings?.[state.doodle.drawer] || [])];
           paint(canvas, null);
-          paint(canvas, state.doodle.drawings?.[state.doodle.drawer] || []);
+          paint(canvas, liveStrokes);
         }
         if (ready) {
+          canvas?.removeAttribute("data-editable");
           for (const input of panel.querySelectorAll(".doodle-toolbar button, .doodle-toolbar input")) input.disabled = true;
           $("doodleReady").textContent = "Ready";
         }
@@ -356,11 +409,22 @@
     }
 
     function drawLive(message) {
-      if (state?.phase === "drawing" && canvas && state.sequence === message.sequence && !permissions().draw) paint(canvas, message.strokes);
+      if (state?.phase !== "drawing" || !canvas || state.sequence !== message.sequence || permissions().draw) return;
+      if (message.undoTo !== undefined) {
+        liveStrokes = liveStrokes.slice(0, message.undoTo);
+        paint(canvas, null);
+        paint(canvas, liveStrokes);
+      } else if (message.strokes === null) {
+        liveStrokes = [];
+        paint(canvas, null);
+      } else {
+        liveStrokes.push(...message.strokes);
+        paint(canvas, message.strokes);
+      }
     }
 
     return { render, reset, drawLive };
   }
 
-  window.PokedexDoodle = { create };
+  window.PokedexDoodle = { create, paint };
 })();

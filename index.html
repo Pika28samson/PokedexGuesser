@@ -523,8 +523,9 @@
     .doodle-toolbar label { display: inline-flex; align-items: center; gap: 6px; }
     .doodle-ink { width: 36px; height: 36px; min-height: 0; padding: 0; border: 2px solid var(--line); }
     .doodle-ink[aria-pressed="true"] { outline: 2px solid var(--blue); outline-offset: 2px; }
-    .doodle-canvas { display: block; width: 100%; max-width: 640px; height: auto; background: white; border: 1px solid var(--line); border-radius: 12px; touch-action: none; }
-    .doodle-canvas[data-editable="true"] { cursor: crosshair; }
+    .doodle-canvas { display: block; width: 100%; max-width: 640px; height: auto; background: white; border: 1px solid var(--line); border-radius: 12px; }
+    .doodle-canvas[data-editable="true"] { touch-action: none; cursor: crosshair; }
+    .doodle-announcement { padding: 12px 14px; border: 1px solid var(--success-ink); border-radius: 10px; color: var(--success-ink); font-weight: 800; }
     .doodle-gallery { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr)); gap: 12px; }
     .doodle-gallery article { display: grid; align-content: start; gap: 8px; }
     .doodle-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 8px; }
@@ -534,6 +535,42 @@
     .doodle-reference img { width: clamp(80px, 20vw, 140px); aspect-ratio: 1; object-fit: contain; }
     .doodle-preview { text-align: center; justify-items: center; }
     .doodle-preview .doodle-reference img { width: min(58vw, 270px); }
+    .room-invite { margin-top: 12px; }
+    .room-invite canvas { display: block; width: 180px; height: 180px; max-width: 100%; image-rendering: pixelated; border-radius: 8px; margin-top: 8px; }
+    .phase-label { border-radius: 999px; padding: 4px 10px; font-size: .85rem; font-weight: 800; color: var(--active-ink); background: var(--active-bg); }
+    .phase-label[data-tone="draw"] { color: var(--icon-doodle); background: var(--soft); }
+    .phase-label[data-tone="reveal"] { color: var(--success-ink); background: var(--soft); }
+    .room-emotes { position: fixed; right: max(10px, env(safe-area-inset-right)); bottom: max(14px, env(safe-area-inset-bottom)); z-index: 20; }
+    .room-emotes summary { list-style: none; cursor: pointer; padding: 10px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); box-shadow: var(--shadow); }
+    .room-emotes summary::-webkit-details-marker { display: none; }
+    .emote-options { position: absolute; right: 0; bottom: calc(100% + 7px); display: flex; gap: 4px; padding: 5px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+    .emote-options button { padding: 1px; min-height: 42px; width: 46px; background: var(--soft); }
+    .emote-options img { width: 100%; height: auto; }
+    .emote-stream { pointer-events: none; position: fixed; z-index: 19; right: max(8px, env(safe-area-inset-right)); top: 24vh; display: grid; gap: 6px; }
+    .emote-pop { display: grid; justify-items: center; width: 86px; padding: 3px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); box-shadow: var(--shadow); }
+    .emote-pop img { width: 65px; height: auto; }
+    .emote-pop span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .73rem; }
+    @media (prefers-reduced-motion: no-preference) { .emote-pop { animation: emote-appear .2s ease-out; } }
+    @keyframes emote-appear { from { opacity: 0; translate: 12px 0; } to { opacity: 1; translate: 0 0; } }
+    .reveal-controls { display: flex; align-items: center; justify-content: space-between; gap: 8px; max-width: 640px; }
+    .reveal-controls output { text-align: center; }
+    .round-highlight { padding: 8px 10px; border-radius: 8px; background: var(--active-bg); color: var(--active-ink); }
+    .recap-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); gap: 9px; margin-block: 12px; }
+    .recap-grid > div { background: var(--soft); border-radius: 10px; padding: 10px; }
+    .recap-grid strong, .recap-grid span { display: block; overflow-wrap: anywhere; }
+    .recap-art { max-width: 310px; margin-bottom: 12px; }
+    @media (max-width: 560px) {
+      .doodle-panel { padding: 10px; gap: 9px; }
+      .doodle-palette { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 4px; }
+      .doodle-palette .doodle-ink { width: 100%; height: 30px; }
+      .doodle-guess { align-items: flex-start; flex-wrap: nowrap; }
+      .doodle-guess .autocomplete { min-width: 0; }
+      .doodle-guess .autocomplete input { width: 100%; }
+      .doodle-guess > button { flex: 0 0 auto; max-width: 38%; }
+      .room-emotes summary { font-size: .85rem; }
+      .emote-pop { width: 64px; }
+      .emote-pop img { width: 48px; }
+    }
     @media (max-width: 760px) {
       .game-layout:has(#shinyAnswer:not(.hide)) { gap: 8px; }
       .game-layout:has(#shinyAnswer:not(.hide)) .prompt { padding: 8px; min-height: 0; }
@@ -1094,7 +1131,12 @@
         <div class="pillbar">
           <h3>Room code <strong id="roomCode"></strong></h3>
           <button class="ghost hide" type="button" id="copyRoomCode">Copy room code</button>
+          <button class="ghost hide" type="button" id="copyRoomLink">Copy invite link</button>
         </div>
+        <details class="room-invite hide" id="roomInvite"><summary>Show invite QR code</summary>
+          <canvas id="inviteQr" aria-label="Scan to join this room"></canvas>
+          <a id="inviteUrl">Open invite link</a><p id="inviteQrUnavailable" class="hide">Use the invite link to join.</p>
+        </details>
         <ul id="roomPlayers"></ul>
         <form id="onlineRename" class="field">
           <label for="lobbyName">Your name</label>
@@ -1109,6 +1151,7 @@
             <input id="avatarColour" type="color" value="#202638">
             <label for="avatarSize">Pen size</label>
             <input id="avatarSize" type="range" min="2" max="24" value="8">
+            <button type="button" class="ghost" id="avatarUndo" disabled>Undo</button>
             <button type="button" class="ghost" id="avatarClear">Clear</button>
           </div>
         </form>
@@ -1164,8 +1207,8 @@
             <input id="roundLimit" type="number" inputmode="numeric" min="0" max="9007199254740991" step="1" value="0" required>
           </div>
           <div class="field hide" id="turnTimeField">
-            <label for="turnSeconds">Turn time (seconds)</label>
-            <input id="turnSeconds" type="number" inputmode="numeric" min="5" max="600" step="1" value="60" disabled required>
+            <label for="turnSeconds">Turn time (seconds, 0 for unlimited)</label>
+            <input id="turnSeconds" type="number" inputmode="numeric" min="0" max="600" step="1" value="60" disabled required>
           </div>
         </div>
         <button class="primary" type="submit" style="margin-top:14px">Start game</button>
@@ -1256,6 +1299,7 @@
       <div id="eliminationNotice" class="elimination-notice hide" aria-hidden="true"></div>
       <div id="eliminationStatus" class="visually-hidden" role="status"></div>
       <div class="round-heading">
+        <span class="phase-label hide" id="onlinePhase"></span>
         <h2 id="roundTitle">Round</h2>
         <p class="turn-status" id="turnStatus" role="status"></p>
         <strong class="hide" id="roundTimer" aria-label="Time remaining"></strong>
@@ -1309,7 +1353,8 @@
 
     <section class="screen" id="gameOverScreen">
       <div class="card">
-        <h2>Game over</h2>
+        <h2 id="gameOverTitle">Game over</h2>
+        <div class="hide" id="onlineRecap"></div>
         <div id="finalScores"></div>
         <div class="pillbar">
           <button class="primary" id="playAgain">Play again</button>
@@ -4705,9 +4750,12 @@
       $("loadingBar").style.setProperty("--w", "100%");
     });
   </script>
-  <script src="./static/online-room.js?v=15"></script>
+  <div class="emote-stream" id="emoteStream" aria-live="polite"></div>
+  <details class="room-emotes hide" id="roomEmotes"><summary>Emotes</summary><div id="emoteOptions" class="emote-options"></div></details>
+  <script src="./static/invite-qr.js"></script>
+  <script src="./static/online-room.js?v=17"></script>
   <script src="./static/online-webrtc.js"></script>
-  <script src="./static/online-doodle.js?v=4"></script>
-  <script src="./static/online.js?v=16"></script>
+  <script src="./static/online-doodle.js?v=6"></script>
+  <script src="./static/online.js?v=18"></script>
 </body>
 </html>
