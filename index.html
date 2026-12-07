@@ -47,6 +47,7 @@
       --icon-measurements: #6050a1;
       --icon-pixel: #166b79;
       --icon-dex: #a32834;
+      --icon-doodle: #87501c;
       --shadow: 0 14px 32px rgba(23, 32, 42, .12);
     }
 
@@ -86,6 +87,7 @@
       --icon-measurements: #cdbbff;
       --icon-pixel: #94e0e9;
       --icon-dex: #ffb7c0;
+      --icon-doodle: #ffc38c;
       --shadow: 0 14px 32px rgba(0, 0, 0, .25);
     }
 
@@ -337,6 +339,7 @@
     [data-category="measurements"] { --icon-colour: var(--icon-measurements); }
     [data-mode="pixel"] { --icon-colour: var(--icon-pixel); }
     [data-category="dex"] { --icon-colour: var(--icon-dex); }
+    [data-category="doodle"] { --icon-colour: var(--icon-doodle); }
 
     .stat-dialog {
       width: min(440px, calc(100% - 28px));
@@ -451,16 +454,90 @@
     }
 
     .colour-picker {
-      display: flex;
-      align-items: center;
+      display: grid;
       gap: .65rem;
     }
 
-    .colour-picker input {
-      width: 4.5rem;
-      height: 2.65rem;
-      padding: .2rem;
+    .colour-plane {
+      --hue: 0;
+      position: relative;
+      min-height: 100px;
+      height: clamp(100px, 19vh, 185px);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: linear-gradient(transparent, black), linear-gradient(to right, white, hsl(var(--hue) 100% 50%));
+      touch-action: none;
+      cursor: crosshair;
+    }
+    .colour-cursor {
+      position: absolute;
+      width: 22px;
+      height: 22px;
+      border: 2px solid white;
+      box-shadow: 0 0 0 1px #0009;
+      border-radius: 50%;
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+    }
+    .colour-picker .hue-slider {
+      appearance: none;
+      width: 100%;
+      height: 32px;
+      min-height: 0;
+      border: 0;
+      padding: 0;
+      background: linear-gradient(to right, red, yellow, lime, cyan, blue, magenta, red) center / 100% 11px no-repeat;
       cursor: pointer;
+    }
+    .hue-slider::-webkit-slider-thumb {
+      appearance: none;
+      width: 24px;
+      height: 24px;
+      border: 2px solid white;
+      box-shadow: 0 0 0 1px #0009;
+      border-radius: 50%;
+      background: hsl(var(--hue, 0) 100% 50%);
+    }
+    .hue-slider::-moz-range-thumb {
+      width: 20px;
+      height: 20px;
+      border: 2px solid white;
+      box-shadow: 0 0 0 1px #0009;
+      border-radius: 50%;
+      background: hsl(var(--hue, 0) 100% 50%);
+    }
+    .colour-value { display: flex; align-items: center; gap: .5rem; }
+    #roundTimer {
+      padding: 4px 12px;
+      border-radius: 8px;
+      background: var(--active-bg);
+      color: var(--active-ink);
+      font-size: clamp(1.65rem, 5vw, 2.35rem);
+      line-height: 1.1;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .doodle-panel { display: grid; gap: 14px; }
+    .doodle-panel h3, .doodle-panel p { margin: 0; }
+    .doodle-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .doodle-toolbar label { display: inline-flex; align-items: center; gap: 6px; }
+    .doodle-ink { width: 36px; height: 36px; min-height: 0; padding: 0; border: 2px solid var(--line); }
+    .doodle-ink[aria-pressed="true"] { outline: 2px solid var(--blue); outline-offset: 2px; }
+    .doodle-canvas { display: block; width: 100%; max-width: 640px; height: auto; background: white; border: 1px solid var(--line); border-radius: 12px; touch-action: none; }
+    .doodle-canvas[data-editable="true"] { cursor: crosshair; }
+    .doodle-gallery { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr)); gap: 12px; }
+    .doodle-gallery article { display: grid; align-content: start; gap: 8px; }
+    .doodle-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 8px; }
+    .doodle-guess { display: flex; flex-wrap: wrap; gap: 8px; }
+    .doodle-guess .autocomplete { flex: 1 1 180px; }
+    .doodle-reference { display: flex; align-items: center; gap: 12px; }
+    .doodle-reference img { width: clamp(80px, 20vw, 140px); aspect-ratio: 1; object-fit: contain; }
+    .doodle-preview { text-align: center; justify-items: center; }
+    .doodle-preview .doodle-reference img { width: min(58vw, 270px); }
+    @media (max-width: 760px) {
+      .game-layout:has(#shinyAnswer:not(.hide)) { gap: 8px; }
+      .game-layout:has(#shinyAnswer:not(.hide)) .prompt { padding: 8px; min-height: 0; }
+      .game-layout:has(#shinyAnswer:not(.hide)) .sprite-stage { min-height: 0; width: clamp(110px, 26vh, 205px); }
     }
 
     .elimination-notice {
@@ -972,7 +1049,7 @@
 
     <section class="screen active" id="menuScreen">
       <nav class="menu-actions" aria-label="Main menu">
-        <button class="primary" data-screen="setupScreen">Play</button>
+        <button class="primary" data-screen="playersScreen">Play</button>
         <button id="playOnline" data-screen="onlineScreen">Play Online</button>
         <button data-screen="dexScreen">Pokédex</button>
         <button data-screen="scoresScreen">Best Score</button>
@@ -1023,7 +1100,7 @@
           <label for="lobbyName">Your name</label>
           <input id="lobbyName" maxlength="40" autocomplete="nickname" required>
           <div class="pillbar">
-            <button type="button" class="primary hide" id="startOnline">Start game</button>
+            <button type="button" class="primary hide" id="startOnline">Choose mode</button>
           </div>
           <span>Draw your profile picture</span>
           <canvas id="avatarCanvas" width="128" height="128" aria-label="Profile picture drawing canvas"></canvas>
@@ -1048,13 +1125,13 @@
       <div class="grid" id="bestScores"></div>
     </section>
 
-    <section class="screen" id="setupScreen">
+    <section class="screen" id="playersScreen">
       <div class="topbar">
-        <h2>Game setup</h2>
-        <button class="ghost" id="setupBack" data-screen="menuScreen">Back</button>
+        <h2>Player setup</h2>
+        <button class="ghost" data-screen="menuScreen">Back</button>
       </div>
 
-      <form class="card" id="gameSetup">
+      <form class="card" id="playerSetup">
         <div class="row setup-fields">
           <div class="field" id="localPlayerCount">
             <label for="playerMode">Number of players</label>
@@ -1065,6 +1142,19 @@
               <option value="4">4 players</option>
             </select>
           </div>
+        </div>
+        <div class="row player-names" id="playerNames"></div>
+        <button class="primary" type="submit" style="margin-top:14px">Choose mode</button>
+      </form>
+    </section>
+
+    <section class="screen" id="setupScreen">
+      <div class="topbar">
+        <h2>Game setup</h2>
+        <button class="ghost" id="setupBack">Back</button>
+      </div>
+      <form class="card" id="gameSetup">
+        <div class="row setup-fields">
           <div class="field">
             <label for="startingLives">Lives per player</label>
             <input id="startingLives" type="number" inputmode="numeric" min="0" max="9007199254740991" step="1" value="3" required>
@@ -1073,9 +1163,12 @@
             <label for="roundLimit">Number of rounds</label>
             <input id="roundLimit" type="number" inputmode="numeric" min="0" max="9007199254740991" step="1" value="0" required>
           </div>
+          <div class="field hide" id="turnTimeField">
+            <label for="turnSeconds">Turn time (seconds)</label>
+            <input id="turnSeconds" type="number" inputmode="numeric" min="5" max="600" step="1" value="60" disabled required>
+          </div>
         </div>
-        <div class="row player-names" id="playerNames"></div>
-        <button class="primary" type="submit" style="margin-top:14px">Choose mode</button>
+        <button class="primary" type="submit" style="margin-top:14px">Start game</button>
       </form>
     </section>
 
@@ -1111,6 +1204,10 @@
         <button class="choice category-choice" data-category="dex">
           <span class="mode-icon" aria-hidden="true">▤</span>
           <strong>Dex Entry</strong><span>Identify a Pokémon from its number, entry, or clues you request.</span>
+        </button>
+        <button type="button" class="choice category-choice hide" id="doodleMode" data-category="doodle">
+          <span class="mode-icon" aria-hidden="true">&#9998;</span>
+          <strong>Doodle</strong><span>Draw Pokémon from memory with 3–6 online players.</span>
         </button>
       </div>
     </section>
@@ -1149,7 +1246,7 @@
         <div class="stat-options" id="statOptions"></div>
         <p class="setup-error hide" id="statError" role="alert">Select at least one stat.</p>
         <div class="pillbar">
-          <button class="primary" type="submit">Start game</button>
+          <button class="primary" type="submit">Continue to setup</button>
           <button type="button" id="cancelStats">Cancel</button>
         </div>
       </form>
@@ -1161,18 +1258,23 @@
       <div class="round-heading">
         <h2 id="roundTitle">Round</h2>
         <p class="turn-status" id="turnStatus" role="status"></p>
+        <strong class="hide" id="roundTimer" aria-label="Time remaining"></strong>
       </div>
       <div class="hud" id="hud"></div>
-      <div class="game-layout">
+      <div class="game-layout" id="quizLayout">
         <div class="card prompt" id="prompt"></div>
         <div class="card answer-panel">
           <p id="roundMeta"></p>
           <div id="classicAnswer"></div>
           <div class="field hide" id="shinyAnswer">
-            <label for="shinyGuess">Shiny pixel colour</label>
+            <label id="shinyPickerLabel">Shiny pixel colour</label>
             <div class="colour-picker">
-              <input type="color" id="shinyGuess" value="#808080">
-              <output id="shinyGuessValue" for="shinyGuess">#808080</output>
+              <input type="hidden" id="shinyGuess" value="#808080">
+              <div id="shinyPlane" class="colour-plane" role="slider" tabindex="0" aria-labelledby="shinyPickerLabel" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                <span id="shinyCursor" class="colour-cursor" aria-hidden="true"></span>
+              </div>
+              <input id="shinyHue" class="hue-slider" type="range" min="0" max="359" value="0" aria-label="Hue">
+              <div class="colour-value"><span id="shinyPreview" class="colour-swatch" aria-hidden="true"></span><output id="shinyGuessValue">#808080</output></div>
             </div>
           </div>
           <div id="questionAnswer" class="hide">
@@ -1202,6 +1304,7 @@
           <button class="ghost danger" id="quitGame">Quit game</button>
         </div>
       </div>
+      <div class="card doodle-panel hide" id="doodlePanel"></div>
     </section>
 
     <section class="screen" id="gameOverScreen">
@@ -2672,6 +2775,13 @@
     const BASE_FORM_GUESS_MODES = new Set(["description", "stats", "question"]);
     const NUMERIC_MODES = new Set(["best", "total", "all", "specific", "height", "weight"]);
     const MODE_CATEGORIES = {
+      doodle: {
+        title: "Doodle",
+        choices: [
+          ["draw-battle", "Draw battle", "Draw the same Pokémon and rank each other's drawings."],
+          ["gartic", "Gartic", "Take turns drawing while everyone else guesses."]
+        ]
+      },
       battle: {
         title: "Battle Stats",
         choices: [
@@ -2756,6 +2866,7 @@
     let savedForOffline = false;
     let selectedMode = null;
     let selectedStats = ["hp"];
+    let modeSelectionScreen = "modesScreen";
     let game = null;
     let unfinishedResult;
     let selectedPokemon = null;
@@ -2782,12 +2893,17 @@
       document.querySelectorAll(".screen").forEach(s => s.classList.remove("active"));
       $(id).classList.add("active");
       const online = window.OnlineGame?.active();
+      if (!online) {
+        $("roundTimer").classList.add("hide");
+        $("doodlePanel").classList.add("hide");
+        $("quizLayout").classList.remove("hide");
+      }
       $("homeBtn").classList.toggle("hide", id !== "gameScreen" || (online && !window.OnlineGame.isHost()));
       $("quitGame").classList.toggle("hide", Boolean(online));
       updatePokemonRain();
       window.scrollTo(0, 0);
       if (id === "scoresScreen") renderBestScores();
-      if (id === "modesScreen") $("leaderboardButton").classList.toggle("hide", Number($("playerMode").value) === 1);
+      if (id === "modesScreen") $("leaderboardButton").classList.toggle("hide", !online && Number($("playerMode").value) === 1);
       if (id === "leaderboardScreen") renderLeaderboard();
       if (id === "dexScreen") renderDex();
     }
@@ -3262,6 +3378,7 @@
     }
 
     function showSubmodes(category) {
+      if (category === "doodle" && !window.OnlineGame?.canDoodle()) return;
       const { title, choices } = MODE_CATEGORIES[category];
       $("submodesTitle").textContent = title;
       $("submodes").innerHTML = choices.map(([kind, label, description]) =>
@@ -3283,13 +3400,18 @@
         $("statDialog").showModal();
         return;
       }
+      setupMode(kind);
+    }
+
+    function setupMode(kind) {
+      modeSelectionScreen = $("submodesScreen").classList.contains("active") ? "submodesScreen" : "modesScreen";
+      if (window.OnlineGame?.active()) return window.OnlineGame.mode(kind, selectedStats);
       selectedMode = kind;
-      startGame();
+      screen("setupScreen");
     }
 
     function startGame() {
       if (!selectedMode) return;
-      if (window.OnlineGame?.active()) return window.OnlineGame.mode(selectedMode, selectedStats);
       if (!$("gameSetup").checkValidity()) {
         screen("setupScreen");
         $("gameSetup").reportValidity();
@@ -3523,8 +3645,12 @@
       for (const [regular, shiny] of await preferSavedSprites(pairs)) {
         try {
           const [regularImage, shinyImage] = await Promise.all([loadImage(regular), loadImage(shiny)]);
-          const pair = primaryPixelPair(spritePixels(regularImage), spritePixels(shinyImage));
+          const regularPixels = spritePixels(regularImage);
+          const shinyPixels = spritePixels(shinyImage);
+          const flip = pokemon.id === 10190 && shinySpriteNeedsFlip(regularPixels, shinyPixels);
+          const pair = primaryPixelPair(regularPixels, flip ? spritePixels(shinyImage, true) : shinyPixels);
           if (!pair) continue;
+          if (flip) pair.shinyMarker.flip = true;
           const artwork = { regular, shiny, ...pair };
           shinyArtworkCache.set(pokemon.id, artwork);
           return artwork;
@@ -3535,13 +3661,34 @@
       return null;
     }
 
-    function spritePixels(image) {
+    function spritePixels(image, flip = false) {
       const canvas = document.createElement("canvas");
       canvas.width = image.naturalWidth;
       canvas.height = image.naturalHeight;
       const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      if (flip) ctx.setTransform(-1, 0, 0, 1, canvas.width, 0);
       ctx.drawImage(image, 0, 0);
       return ctx.getImageData(0, 0, canvas.width, canvas.height);
+    }
+
+    function shinySpriteNeedsFlip(regular, shiny) {
+      // Eternamax artwork can face the opposite way in the shiny sprite source.
+      const size = 48;
+      const opaque = (pixels, x, y) => pixels.data[(y * pixels.width + x) * 4 + 3] >= 192;
+      let originalMatches = 0;
+      let reflectedMatches = 0;
+      for (let row = 0; row < size; row++) {
+        const ry = Math.floor((row + .5) * regular.height / size);
+        const sy = Math.floor((row + .5) * shiny.height / size);
+        for (let col = 0; col < size; col++) {
+          const rx = Math.floor((col + .5) * regular.width / size);
+          const sx = Math.floor((col + .5) * shiny.width / size);
+          const normal = opaque(regular, rx, ry);
+          if (normal === opaque(shiny, sx, sy)) originalMatches++;
+          if (normal === opaque(shiny, shiny.width - 1 - sx, sy)) reflectedMatches++;
+        }
+      }
+      return reflectedMatches > originalMatches;
     }
 
     function primaryPixelPair(regular, shiny) {
@@ -3671,7 +3818,7 @@
     }
 
     function markedSprite(src, alt, marker) {
-      const image = `<img crossorigin="anonymous" src="${escapeHtml(src)}" alt="${escapeHtml(alt)}">`;
+      const image = `<img crossorigin="anonymous" src="${escapeHtml(src)}" alt="${escapeHtml(alt)}"${marker?.flip ? ' style="transform:scaleX(-1)"' : ""}>`;
       if (![marker?.x, marker?.y, marker?.aspect].every(Number.isFinite)) return image;
       const width = 82 * clamp(marker.aspect, .05, 1);
       return `<span class="marked-sprite" style="--sprite-width:${width}%">${image}<span class="shiny-pixel" aria-hidden="true"
@@ -3872,9 +4019,7 @@
       $("questionAnswer").classList.toggle("hide", !questionMode);
       $("nameAnswer").classList.toggle("hide", shiny || classic || (questionMode && $("questionAction").value !== "guess"));
       if (shiny) {
-        $("shinyGuess").disabled = false;
-        $("shinyGuess").value = $("shinyGuess").defaultValue;
-        showShinyGuessValue();
+        resetShinyPicker();
         return;
       }
       if (questionMode) {
@@ -3965,8 +4110,38 @@
       next.focus({ preventScroll: true });
     }
 
-    function showShinyGuessValue() {
-      $("shinyGuessValue").textContent = $("shinyGuess").value.toUpperCase();
+    let shinySaturation = 0;
+    let shinyBrightness = 128 / 255;
+    function updateShinyPicker() {
+      const hue = Number($("shinyHue").value);
+      const colour = "#" + [5, 3, 1].map(offset => {
+        const sector = (offset + hue / 60) % 6;
+        const channel = shinyBrightness * (1 - shinySaturation * Math.max(0, Math.min(sector, 4 - sector, 1)));
+        return Math.round(255 * channel).toString(16).padStart(2, "0");
+      }).join("");
+      $("shinyGuess").value = colour;
+      $("shinyGuessValue").textContent = colour.toUpperCase();
+      $("shinyPreview").style.background = colour;
+      for (const id of ["shinyPlane", "shinyHue"]) $(id).style.setProperty("--hue", hue);
+      $("shinyCursor").style.left = `${shinySaturation * 100}%`;
+      $("shinyCursor").style.top = `${(1 - shinyBrightness) * 100}%`;
+      const saturation = Math.round(shinySaturation * 100);
+      $("shinyPlane").setAttribute("aria-valuenow", saturation);
+      $("shinyPlane").setAttribute("aria-valuetext", `Saturation ${saturation}%, brightness ${Math.round(shinyBrightness * 100)}%. Use arrow keys to adjust.`);
+    }
+
+    function resetShinyPicker() {
+      shinySaturation = 0;
+      shinyBrightness = 128 / 255;
+      $("shinyHue").value = 0;
+      updateShinyPicker();
+    }
+
+    function moveShinyCursor(event) {
+      const rect = $("shinyPlane").getBoundingClientRect();
+      shinySaturation = clamp((event.clientX - rect.left) / rect.width, 0, 1);
+      shinyBrightness = 1 - clamp((event.clientY - rect.top) / rect.height, 0, 1);
+      updateShinyPicker();
     }
 
     function submitShiny() {
@@ -4292,10 +4467,10 @@
       return window.confirm("Quit this game? The current game will end.");
     }
 
-    function findPokemonByName(value) {
+    function findPokemonByName(value, roster = game.roster) {
       const query = value.trim().toLowerCase();
       const needle = query.replace(/\s+/g, "-");
-      return game.roster.find(p => p.name === needle || p.display.toLowerCase() === query);
+      return roster.find(p => p.name === needle || p.display.toLowerCase() === query);
     }
 
     function matchesPokemonName(pokemon, query) {
@@ -4317,25 +4492,33 @@
     }
 
     function updateSuggestions() {
-      const q = $("pokemonSearch").value.trim().toLowerCase();
       selectedPokemon = null;
-      if (!q || !game) {
+      if (!game) {
         $("suggestions").classList.remove("active");
         return;
       }
       const hideImages = game.flow === "guess" && (game.kind === "shadow" || game.kind === "section" || game.kind === "pixel");
       const hideNumber = game.flow === "guess" && game.kind === "number";
+      renderPokemonSuggestions($("suggestions"), $("pokemonSearch").value, game.roster, { hideImages, hideNumber });
+    }
+
+    function renderPokemonSuggestions(container, value, roster, { hideImages = false, hideNumber = false } = {}) {
+      const q = value.trim().toLowerCase();
+      if (!q) {
+        container.classList.remove("active");
+        return;
+      }
       const number = dexNumberQuery(q);
       const matches = number === null
-        ? game.roster.filter(p => matchesPokemonName(p, q))
-        : hideNumber ? [] : game.roster.filter(p => p.speciesId === number);
-      $("suggestions").innerHTML = matches.map(p => `
-        <button class="suggestion ${hideImages ? "no-img" : ""}" data-id="${p.id}">
-          ${hideImages ? "" : `<img crossorigin="anonymous" src="${p.smallSprite}" alt="" loading="lazy">`}
-          <span>${p.display}</span>${hideNumber ? "" : `<small>#${p.speciesId}</small>`}
+        ? roster.filter(p => matchesPokemonName(p, q))
+        : hideNumber ? [] : roster.filter(p => p.speciesId === number);
+      container.innerHTML = matches.map(p => `
+        <button type="button" class="suggestion ${hideImages ? "no-img" : ""}" data-id="${p.id}">
+          ${hideImages ? "" : `<img crossorigin="anonymous" src="${escapeHtml(p.smallSprite)}" alt="" loading="lazy">`}
+          <span>${escapeHtml(p.display)}</span>${hideNumber ? "" : `<small>#${p.speciesId}</small>`}
         </button>`).join("");
-      $("suggestions").classList.toggle("active", matches.length > 0);
-      $("suggestions").scrollTop = 0;
+      container.classList.toggle("active", matches.length > 0);
+      container.scrollTop = 0;
     }
 
     async function renderDex(resetPage = true) {
@@ -4404,7 +4587,7 @@
       if (category) return showSubmodes(category.dataset.category);
       const mode = e.target.closest("[data-mode]");
       if (mode) return chooseMode(mode.dataset.mode);
-      const sug = e.target.closest(".suggestion");
+      const sug = e.target.closest("#suggestions .suggestion");
       if (sug && game) {
         selectedPokemon = game.roster.find(p => p.id === Number(sug.dataset.id));
         if (!selectedPokemon) return;
@@ -4423,13 +4606,21 @@
     });
     $("playerMode").addEventListener("change", renderPlayerNames);
     $("modeBack").addEventListener("click", () => {
-      if (window.OnlineGame?.active()) return window.OnlineGame.backToSetup();
-      if (window.confirm("Go back to player setup?")) screen("setupScreen");
+      if (window.OnlineGame?.active()) return window.OnlineGame.backToLobby();
+      if (window.confirm("Go back to player setup?")) screen("playersScreen");
+    });
+    $("playerSetup").addEventListener("submit", e => {
+      e.preventDefault();
+      screen("modesScreen");
+    });
+    $("setupBack").addEventListener("click", () => {
+      if (window.OnlineGame?.active()) return window.OnlineGame.backToModes(modeSelectionScreen);
+      screen(modeSelectionScreen);
     });
     $("gameSetup").addEventListener("submit", e => {
       e.preventDefault();
       if (window.OnlineGame?.active()) return window.OnlineGame.setup();
-      screen("modesScreen");
+      startGame();
     });
     $("statForm").addEventListener("submit", e => {
       e.preventDefault();
@@ -4439,13 +4630,29 @@
         return;
       }
       selectedStats = checked;
-      selectedMode = "specific";
       $("statDialog").close();
-      startGame();
+      setupMode("specific");
     });
     $("cancelStats").addEventListener("click", () => $("statDialog").close());
     $("submitAnswer").addEventListener("click", submitAnswer);
-    $("shinyGuess").addEventListener("input", showShinyGuessValue);
+    $("shinyHue").addEventListener("input", updateShinyPicker);
+    $("shinyPlane").addEventListener("pointerdown", event => {
+      if (event.button !== 0 || !event.isPrimary) return;
+      event.currentTarget.setPointerCapture(event.pointerId);
+      moveShinyCursor(event);
+    });
+    $("shinyPlane").addEventListener("pointermove", event => {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) moveShinyCursor(event);
+    });
+    $("shinyPlane").addEventListener("keydown", event => {
+      const offsets = { ArrowLeft: [-.01, 0], ArrowRight: [.01, 0], ArrowDown: [0, -.01], ArrowUp: [0, .01] };
+      const offset = offsets[event.key];
+      if (!offset) return;
+      event.preventDefault();
+      shinySaturation = clamp(shinySaturation + offset[0], 0, 1);
+      shinyBrightness = clamp(shinyBrightness + offset[1], 0, 1);
+      updateShinyPicker();
+    });
     $("nextRound").addEventListener("click", nextTurn);
     $("quitGame").addEventListener("click", () => {
       if (window.OnlineGame?.active()) return window.OnlineGame.leaveGame();
@@ -4498,8 +4705,9 @@
       $("loadingBar").style.setProperty("--w", "100%");
     });
   </script>
-  <script src="./static/online-room.js?v=10"></script>
+  <script src="./static/online-room.js?v=15"></script>
   <script src="./static/online-webrtc.js"></script>
-  <script src="./static/online.js?v=12"></script>
+  <script src="./static/online-doodle.js?v=4"></script>
+  <script src="./static/online.js?v=16"></script>
 </body>
 </html>

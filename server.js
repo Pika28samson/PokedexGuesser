@@ -3,7 +3,7 @@
 const http = require("node:http");
 const { readFile } = require("node:fs/promises");
 const path = require("node:path");
-const { act, createRoom, expirePlayers, join, playerName, problem, requirePhase, snapshot } = require("./static/online-room.js");
+const { act, createRoom, expirePlayers, join, playerName, problem, requirePhase, snapshot, tick } = require("./static/online-room.js");
 
 const rooms = new Map();
 const idleLimit = 2 * 60 * 60 * 1000;
@@ -15,6 +15,7 @@ const files = new Map([
   ["/static/online-score.js", ["static/online-score.js", "text/javascript"]],
   ["/static/online-room.js", ["static/online-room.js", "text/javascript"]],
   ["/static/online-webrtc.js", ["static/online-webrtc.js", "text/javascript"]],
+  ["/static/online-doodle.js", ["static/online-doodle.js", "text/javascript"]],
   ["/static/manifest.json", ["static/manifest.json", "application/manifest+json"]],
   ...["logo", "icon-192", "icon-512"].map(name => [`/static/${name}.png`, [`static/${name}.png`, "image/png"]])
 ]);
@@ -56,7 +57,6 @@ async function handle(req, res) {
     if (!room) problem(404, "Room not found. Check the code.");
     expirePlayers(room, Date.now());
     requirePhase(room, "lobby");
-    if (room.players.length >= 4) problem(409, "This room is full.");
     const player = join(room, name);
     return send(res, 200, { token: player.token, room: snapshot(room, player) });
   }
@@ -70,9 +70,10 @@ async function handle(req, res) {
     player.seen = room.seen = Date.now();
     expirePlayers(room, player.seen);
     if (room.phase === "closed") problem(410, "The host closed the room.");
-    if (body) act(room, player, body);
+    tick(room, player.seen);
+    const result = body && act(room, player, body);
     if (!body && url.searchParams.get("after") === String(room.revision)) return send(res, 204);
-    return send(res, 200, snapshot(room, player));
+    return send(res, 200, result ? { ...snapshot(room, player), actionResult: result } : snapshot(room, player));
   }
   const file = files.get(url.pathname);
   if (!file || !["GET", "HEAD"].includes(req.method)) problem(404, "Page not found.");

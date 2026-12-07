@@ -4,8 +4,13 @@
 const { scoreOnlineGuess, validOnlineGuess } = typeof module === "object" && module.exports
   ? require("./online-score.js") : root.PokedexScoring;
 const disconnectLimit = 90_000;
+const maxPlayers = 6;
+const garticMinimumPoints = 50;
+const doodleModes = new Set(["draw-battle", "gartic"]);
+const doodlePhases = ["countdown", "preview", "picking", "drawing", "final-guess", "ranking", "reveal"];
+const inkColours = ["#222838", "#ffffff", "#e53d4f", "#f18a31", "#f4ce40", "#39a95c", "#288ce8", "#8450cd", "#ed72aa", "#845632"];
 const modes = new Set(["shadow", "pixel", "shiny", "best", "total", "all", "specific", "stats",
-  "height", "weight", "number", "description", "question"]);
+  "height", "weight", "number", "description", "question", ...doodleModes]);
 
 function randomHex(size) {
   return Array.from(crypto.getRandomValues(new Uint8Array(size)), byte => byte.toString(16).padStart(2, "0")).join("");
@@ -41,6 +46,7 @@ function touch(room) {
 }
 
 function join(room, name) {
+  if (room.players.filter(player => !player.departed).length >= maxPlayers) problem(409, "This room is full.");
   const player = {
     id: randomHex(8), token: randomHex(24),
     name, seen: Date.now(), departed: false, score: 0, wins: 0, total: 0, lives: 0
@@ -67,28 +73,49 @@ function eligible(room, player) {
 function revealWhenReady(room) {
   if (room.phase !== "guessing") return;
   const round = room.round;
-  if (room.players.some(player => eligible(room, player) && !round.guesses.has(player.id))) return;
+  if (room.players.some(player => eligible(room, player) && !round.guesses.has(player.id) && !round.timedOut.has(player.id))) return;
   round.results = room.players.filter(player => round.guesses.has(player.id)).map(player => {
     const guess = round.guesses.get(player.id);
-    const turn = (round.questions.get(player.id)?.history.length || 0) + 1;
+    const turn = round.questions.history.length + 1;
     const result = scoreOnlineGuess(room.mode, round.answer, guess, turn);
     const lostLife = result.lose && player.lives > 0 && player.lives !== null;
     player.score += result.points;
     if (lostLife) player.lives -= 1;
     return { id: player.id, guess, points: result.points, lostLife };
   });
+  for (const player of room.players.filter(player => round.timedOut.has(player.id) && !player.departed)) {
+    const lostLife = player.lives > 0 && player.lives !== null;
+    if (lostLife) player.lives -= 1;
+    round.results.push({ id: player.id, points: 0, lostLife, timedOut: true });
+  }
+  delete round.deadline;
   room.phase = "reveal";
+}
+
+function startClock(room, seconds = room.settings.turnSeconds) {
+  room.round.deadline = Date.now() + seconds * 1000;
+}
+
+function nextQuestionPlayer(room, previous) {
+  const round = room.round;
+  const index = round.participants.indexOf(previous);
+  const order = [...round.participants.slice(index + 1), ...round.participants.slice(0, index + 1)];
+  round.active = order.find(id => !round.guesses.has(id) && !round.timedOut.has(id) && room.players.some(p => p.id === id && eligible(room, p)));
+  if (round.active) startClock(room);
+  else revealWhenReady(room);
 }
 
 function removePlayer(room, player) {
   if (player.id === room.host) {
     room.phase = "closed";
-  } else if (room.phase === "lobby") {
+  } else if (room.phase === "lobby" && room.number === undefined) {
     room.players = room.players.filter(member => member !== player);
   } else {
     player.departed = true;
     player.lives = 0;
-    revealWhenReady(room);
+    if (room.mode === "question" && room.phase === "guessing" && room.round.active === player.id) nextQuestionPlayer(room, player.id);
+    else if (doodleModes.has(room.mode)) doodleProgress(room);
+    else revealWhenReady(room);
   }
   touch(room);
 }
@@ -109,22 +136,35 @@ function snapshot(room, player) {
     players: room.players.map(({ id, name, avatar, score, wins, total, lives, departed }) =>
       ({ id, name, avatar, score, wins, total, lives, departed }))
   };
+  if (round?.doodle && doodlePhases.includes(room.phase)) {
+    result.doodle = doodleSnapshot(room, player);
+    if (room.phase === "reveal") result.last = lastRound(room);
+    return result;
+  }
   if (round && ["guessing", "reveal"].includes(room.phase)) {
     result.clue = round.clue;
-    result.answered = [...round.guesses.keys()];
-    result.waiting = room.players.filter(member => eligible(room, member) && !round.guesses.has(member.id)).length;
+    result.answered = [...round.guesses.keys(), ...round.timedOut];
+    result.waiting = room.players.filter(member => eligible(room, member) && !result.answered.includes(member.id)).length;
+    result.secondsLeft = secondsLeft(round);
     if (room.mode === "question") {
-      const state = round.questions.get(player.id);
-      result.questions = { used: state?.used || {}, history: state?.history || [], limits: round.limits };
+      result.questions = { ...round.questions, limits: round.limits, active: round.active };
     }
     if (room.phase === "reveal") {
       result.answer = round.answer;
       result.results = round.results;
-      result.last = (room.settings.rounds > 0 && room.number >= room.settings.rounds)
-        || !room.players.some(member => !member.departed && member.lives !== 0);
+      result.last = lastRound(room);
     }
   }
   return result;
+}
+
+function secondsLeft(round) {
+  return round.deadline === undefined ? undefined : Math.max(0, (round.deadline - Date.now()) / 1000);
+}
+
+function lastRound(room) {
+  const remaining = room.players.filter(player => !player.departed && player.lives !== 0).length;
+  return (room.settings.rounds > 0 && room.number >= room.settings.rounds) || remaining < (doodleModes.has(room.mode) ? 3 : 1);
 }
 
 function requirePhase(room, ...phases) {
@@ -138,6 +178,7 @@ function integer(value) {
 function openRound(room, body) {
   requirePhase(room, "preparing");
   if (body.sequence !== room.sequence) problem(409, "This question is no longer current.");
+  if (doodleModes.has(room.mode)) return openDoodle(room, body);
   if (!body.clue || typeof body.clue !== "object" || !integer(body.answer?.id) || !integer(body.answer?.speciesId)) {
     problem(400, "Could not prepare this clue.");
   }
@@ -161,6 +202,7 @@ function openRound(room, body) {
     if (typeof shiny === "string" && shiny.length < 512) answer.shiny = shiny;
     if ([marker?.x, marker?.y, marker?.aspect].every(Number.isFinite)) {
       answer.marker = { x: marker.x, y: marker.y, aspect: marker.aspect };
+      if (answer.id === 10190 && marker.flip === true) answer.marker.flip = true;
     }
   }
   const questions = new Map();
@@ -174,12 +216,249 @@ function openRound(room, body) {
     }
   }
   room.round = {
-    clue: body.clue, answer, questions: new Map(), questionBank: questions,
+    clue: body.clue, answer, questions: { used: Object.create(null), history: [] }, questionBank: questions,
     limits: Object.fromEntries([...questions].map(([id, answers]) => [id, answers.length])),
-    guesses: new Map(),
+    guesses: new Map(), timedOut: new Set(),
     participants: room.players.filter(player => !player.departed && player.lives !== 0).map(player => player.id)
   };
   room.phase = "guessing";
+  if (room.mode === "question" && room.round.participants.length) {
+    const order = room.round.participants;
+    nextQuestionPlayer(room, order[(room.number - 2 + order.length) % order.length]);
+  } else if (room.round.participants.length) startClock(room);
+  else revealWhenReady(room);
+}
+
+const maxStrokes = 2400;
+const nameKey = name => name.normalize("NFKD").toLowerCase().replace(/[^a-z0-9\u2640\u2642]/g, "")
+  .replace(/\u2640/g, "f").replace(/\u2642/g, "m");
+
+function openDoodle(room, body) {
+  const gartic = room.mode === "gartic";
+  const options = body.options;
+  if (!Array.isArray(options) || options.length !== (gartic ? 4 : 1) ||
+      !options.every(name => typeof name === "string" && name.length <= 80 && nameKey(name)) ||
+      new Set(options.map(nameKey)).size !== options.length ||
+      (!gartic && (!integer(body.pokemonId) || body.pokemonId < 1))) problem(400, "Could not prepare the drawing prompts.");
+  const participants = room.players.filter(player => !player.departed && player.lives !== 0).map(player => player.id);
+  if (participants.length < 3) return finishGame(room);
+  const drawer = gartic ? participants[Math.floor(Math.random() * participants.length)] : undefined;
+  room.round = { doodle: true, participants, drawer, options, prompt: gartic ? undefined : options[0],
+    pokemonId: gartic ? undefined : body.pokemonId, drawings: new Map(), ready: new Set(), ballots: new Map(), results: [] };
+  if (gartic) {
+    room.round.attempts = new Map();
+    room.round.finalAttempts = new Set();
+  }
+  room.phase = gartic ? "picking" : "countdown";
+  startClock(room, gartic ? Math.min(15, room.settings.turnSeconds) : 3);
+}
+
+function doodleMembers(room) {
+  return room.players.filter(player => eligible(room, player));
+}
+
+function doodleSnapshot(room, player) {
+  const round = room.round;
+  const reveal = room.phase === "reveal";
+  const gartic = room.mode === "gartic";
+  const isDrawer = player.id === round.drawer;
+  const showGallery = !gartic && (room.phase === "ranking" || reveal);
+  const eligibleIds = showGallery && !reveal ? new Set(doodleMembers(room).map(member => member.id)) : null;
+  const gallery = showGallery ? [...round.gallery].filter(([, id]) => !eligibleIds || eligibleIds.has(id)) : [];
+  return {
+    drawer: round.drawer, participants: round.participants, secondsLeft: secondsLeft(round),
+    options: isDrawer && room.phase === "picking" ? round.options : undefined,
+    prompt: (!gartic && room.phase !== "countdown") || isDrawer || reveal ? round.prompt : undefined,
+    ready: [...round.ready], voted: [...round.ballots.keys()],
+    pokemonId: showGallery || room.phase === "preview" ? round.pokemonId : undefined,
+    previewSpriteId: room.phase === "countdown" ? round.pokemonId : undefined,
+    gallery: showGallery ? gallery.map(([drawing]) => drawing) : undefined,
+    ownDrawing: gallery.find(([, id]) => id === player.id)?.[0],
+    drawings: showGallery ? Object.fromEntries(gallery.map(([drawing, id]) => [drawing, round.drawings.get(id) || []]))
+      : gartic && room.phase !== "picking" ? Object.fromEntries(round.drawings) : undefined,
+    attempts: round.attempts?.get(player.id) || 0,
+    finalUsed: round.finalAttempts?.has(player.id) || false,
+    solved: gartic && round.results.some(result => result.id === player.id && player.id !== round.drawer),
+    results: reveal ? round.results : undefined
+  };
+}
+
+function pickDoodle(room, choice) {
+  const round = room.round;
+  round.prompt = round.options[choice];
+  room.phase = "drawing";
+  startClock(room);
+}
+
+function rankDoodles(room) {
+  const round = room.round;
+  const totals = new Map([...round.gallery.values()].map(id => [id, 0]));
+  const participating = new Set(doodleMembers(room).map(player => player.id));
+  for (const [voter, choices] of round.ballots) {
+    if (!participating.has(voter)) continue;
+    const ranked = choices.filter(id => participating.has(id));
+    ranked.forEach((id, index) => {
+      if (index < ranked.length - 1) totals.set(id, totals.get(id) + ([100, 50, 25][index] || 0));
+    });
+  }
+  const members = doodleMembers(room);
+  const scores = members.map(player => totals.get(player.id));
+  const lowest = Math.min(...scores);
+  const uniqueLast = scores.filter(score => score === lowest).length === 1;
+  round.results = members.map(player => {
+    const points = totals.get(player.id);
+    const lostLife = uniqueLast && points === lowest && player.lives !== null;
+    if (lostLife) player.lives -= 1;
+    player.score += points;
+    return { id: player.id, points, lostLife };
+  });
+  delete round.deadline;
+  room.phase = "reveal";
+}
+
+function awardGartic(room, guesser, deduction) {
+  const round = room.round;
+  if (!round.results.length) {
+    const drawer = room.players.find(player => player.id === round.drawer);
+    drawer.score += round.basePoints;
+    round.results.push({ id: drawer.id, points: round.basePoints });
+  }
+  const points = Math.max(garticMinimumPoints, Math.round(round.basePoints * (100 - deduction) / 100));
+  guesser.score += points;
+  round.results.push({ id: guesser.id, points, deduction });
+}
+
+function startGarticFinalGuess(room) {
+  room.round.basePoints ??= 50;
+  room.phase = "final-guess";
+  startClock(room, room.settings.turnSeconds / 2);
+}
+
+function finishGartic(room) {
+  const round = room.round;
+  round.prompt ??= round.options[0];
+  delete round.deadline;
+  room.phase = "reveal";
+}
+
+function doodleProgress(room, expired = false) {
+  const round = room.round;
+  if (!round?.doodle || !doodlePhases.includes(room.phase) || room.phase === "reveal") return;
+  const members = doodleMembers(room);
+  if (room.mode === "gartic") {
+    const drawerPresent = members.some(player => player.id === round.drawer);
+    if (room.phase === "final-guess") {
+      if (expired || members.every(player => player.id === round.drawer || round.finalAttempts.has(player.id) ||
+        round.results.some(result => result.id === player.id))) finishGartic(room);
+    } else if (!drawerPresent || members.length < 3 || expired) {
+      if (room.phase === "drawing") startGarticFinalGuess(room);
+      else if (drawerPresent && members.length >= 3) pickDoodle(room, 0);
+      else finishGartic(room);
+    }
+  } else if (["countdown", "preview"].includes(room.phase) && expired && members.length >= 3) {
+    room.phase = room.phase === "countdown" ? "preview" : "drawing";
+    startClock(room, room.phase === "preview" ? 5 : room.settings.turnSeconds);
+  } else if ((room.phase !== "ranking" && members.length < 3) ||
+      (room.phase === "drawing" && (expired || members.every(player => round.ready.has(player.id))))) {
+    const shuffled = members.map(player => player.id);
+    for (let i = shuffled.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
+    round.gallery = new Map(shuffled.map(id => [randomHex(8), id]));
+    if (members.length < 3) rankDoodles(room);
+    else {
+      room.phase = "ranking";
+      startClock(room);
+    }
+  } else if (room.phase === "ranking" && (expired || members.length < 3 || members.every(player => round.ballots.has(player.id)))) {
+    rankDoodles(room);
+  }
+}
+
+function doodleAction(room, player, body) {
+  const round = room.round;
+  if (!round?.doodle || body.sequence !== room.sequence || !eligible(room, player)) problem(409, "This drawing turn is no longer available.");
+  const gartic = room.mode === "gartic";
+  const drawer = player.id === round.drawer;
+  switch (body.action) {
+    case "pick-doodle":
+      requirePhase(room, "picking");
+      if (!drawer || !integer(body.choice) || !round.options[body.choice]) problem(400, "Choose one of your Pokémon prompts.");
+      pickDoodle(room, body.choice);
+      break;
+    case "ink": {
+      requirePhase(room, "drawing");
+      if ((gartic && !drawer) || round.ready.has(player.id)) problem(409, "Drawing is locked.");
+      const strokes = body.strokes;
+      if (strokes === null) round.drawings.delete(player.id);
+      else {
+        if (!Array.isArray(strokes) || strokes.length < 1 || strokes.length > 64 || !strokes.every(stroke =>
+          Array.isArray(stroke) && stroke.length === 6 && stroke.every(integer) && stroke[0] < inkColours.length &&
+          stroke[1] >= 1 && stroke[1] <= 40 && stroke.slice(2).every(value => value <= 1000))) problem(400, "Invalid drawing update.");
+        const saved = round.drawings.get(player.id) || [];
+        if (saved.length + strokes.length > maxStrokes) problem(409, "This canvas has reached its drawing limit.");
+        saved.push(...strokes);
+        round.drawings.set(player.id, saved);
+      }
+      break;
+    }
+    case "ready-doodle":
+      requirePhase(room, "drawing");
+      if (gartic) problem(409, "The turn ends when someone guesses correctly.");
+      round.ready.add(player.id);
+      break;
+    case "rank-doodle": {
+      requirePhase(room, "ranking");
+      const others = doodleMembers(room).map(member => member.id).filter(id => id !== player.id);
+      if (!Array.isArray(body.order) || body.order.length !== others.length || new Set(body.order).size !== others.length ||
+          !body.order.every(id => others.includes(round.gallery.get(id))) || round.ballots.has(player.id)) problem(400, "Rank every other drawing once.");
+      round.ballots.set(player.id, body.order.map(id => round.gallery.get(id)));
+      break;
+    }
+    case "guess-doodle": {
+      requirePhase(room, "drawing", "final-guess");
+      if (!gartic || drawer || typeof body.guess !== "string" || body.guess.length > 80 || !nameKey(body.guess)) problem(400, "Enter a Pokémon name.");
+      if (body.phase !== room.phase) problem(409, "The guessing phase has changed.");
+      const final = room.phase === "final-guess";
+      if (final && (round.finalAttempts.has(player.id) || round.results.some(result => result.id === player.id))) {
+        problem(409, "You have used your final guess.");
+      }
+      const attempts = (round.attempts.get(player.id) || 0) + 1;
+      round.attempts.set(player.id, attempts);
+      if (final) round.finalAttempts.add(player.id);
+      const correct = nameKey(body.guess) === nameKey(round.prompt);
+      if (correct) {
+        if (!final) round.basePoints = 50 + Math.round(100 * Math.min(1, secondsLeft(round) / room.settings.turnSeconds));
+        awardGartic(room, player, final ? 60 : Math.min(40, Math.max(0, attempts - 2) * 10));
+        if (!final) startGarticFinalGuess(room);
+      }
+      if (final || correct) {
+        doodleProgress(room);
+        touch(room);
+      }
+      return { correct, attempts };
+    }
+  }
+  doodleProgress(room);
+  return true;
+}
+
+function tick(room, now = Date.now()) {
+  const round = room.round;
+  if (!round || round.deadline === undefined || now < round.deadline || room.phase === "closed") return false;
+  if (round.doodle) doodleProgress(room, true);
+  else if (room.phase === "guessing") {
+    if (room.mode === "question") {
+      round.timedOut.add(round.active);
+      nextQuestionPlayer(room, round.active);
+    } else {
+      for (const player of room.players) if (eligible(room, player) && !round.guesses.has(player.id)) round.timedOut.add(player.id);
+      revealWhenReady(room);
+    }
+  } else return false;
+  touch(room);
+  return true;
 }
 
 function finishGame(room) {
@@ -193,8 +472,25 @@ function finishGame(room) {
   room.phase = "finished";
 }
 
+function requireMode(room, mode) {
+  if (!modes.has(mode)) problem(400, "Select an available game mode.");
+  if (doodleModes.has(mode) && room.players.filter(member => !member.departed).length < 3) problem(400, "Doodle needs at least three players.");
+}
+
+function startGame(room) {
+  room.players.forEach(member => {
+    member.score = 0;
+    member.lives = member.departed ? 0 : room.mode === "gartic" ? null : room.settings.lives || null;
+  });
+  room.round = undefined;
+  room.number = 1;
+  room.sequence += 1;
+  room.phase = "preparing";
+}
+
 function act(room, player, body) {
-  if (["lock", "setup", "mode", "clue", "next", "again", "end"].includes(body.action) && player.id !== room.host) {
+  tick(room);
+  if (["lock", "lobby", "modes", "setup", "mode", "clue", "next", "again", "end"].includes(body.action) && player.id !== room.host) {
     problem(403, "Only the host can do that.");
   }
   switch (body.action) {
@@ -205,40 +501,43 @@ function act(room, player, body) {
     case "lock":
       requirePhase(room, "lobby");
       setProfile(player, body);
-      room.phase = "setup";
-      break;
-    case "setup":
-      requirePhase(room, "setup", "modes", "finished");
-      if (body.lives === undefined) {
-        room.phase = "setup";
-        break;
-      }
-      if (!integer(body.lives) || !integer(body.rounds)) problem(400, "Enter valid game settings.");
-      room.settings = { lives: body.lives, rounds: body.rounds };
       room.phase = "modes";
       break;
-    case "mode":
-    case "again": {
-      requirePhase(room, body.action === "mode" ? "modes" : "finished");
-      const mode = body.action === "again" ? room.mode : body.mode;
-      if (!modes.has(mode)) problem(400, "Select an available game mode.");
-      const stats = body.action === "again" ? room.stats : body.stats;
+    case "lobby":
+      requirePhase(room, "modes");
+      room.phase = "lobby";
+      break;
+    case "modes":
+      requirePhase(room, "setup", "finished");
+      room.phase = "modes";
+      break;
+    case "setup": {
+      requirePhase(room, "setup");
+      requireMode(room, room.mode);
+      const turnSeconds = body.turnSeconds ?? 60;
+      if (!integer(body.lives) || !integer(body.rounds) || !integer(turnSeconds) || turnSeconds < 5 || turnSeconds > 600) problem(400, "Enter valid game settings and a turn time from 5 to 600 seconds.");
+      room.settings = { lives: body.lives, rounds: body.rounds, turnSeconds, stats: room.stats };
+      startGame(room);
+      break;
+    }
+    case "mode": {
+      requirePhase(room, "modes");
+      const { mode, stats } = body;
+      requireMode(room, mode);
       if (mode === "specific" && (!Array.isArray(stats) || !stats.length || stats.length > 6 ||
           stats.some(stat => !["hp", "attack", "defense", "special-attack", "special-defense", "speed"].includes(stat)))) {
         problem(400, "Choose at least one stat.");
       }
       room.mode = mode;
       room.stats = mode === "specific" ? [...new Set(stats)] : [];
-      room.settings.stats = room.stats;
-      room.players.forEach(member => {
-        member.score = 0;
-        member.lives = member.departed ? 0 : room.settings.lives || null;
-      });
-      room.number = 1;
-      room.sequence += 1;
-      room.phase = "preparing";
+      room.phase = "setup";
       break;
     }
+    case "again":
+      requirePhase(room, "finished");
+      requireMode(room, room.mode);
+      startGame(room);
+      break;
     case "clue":
       openRound(room, body);
       break;
@@ -247,23 +546,33 @@ function act(room, player, body) {
       requirePhase(room, "guessing");
       if (body.sequence !== room.sequence || !eligible(room, player)) problem(409, "This question is no longer available.");
       const round = room.round;
-      if (round.guesses.has(player.id)) problem(409, "Your guess is already locked.");
+      if (round.guesses.has(player.id) || round.timedOut.has(player.id)) problem(409, "Your turn is already complete.");
+      if (room.mode === "question" && round.active !== player.id) problem(409, "Wait for your turn.");
       if (body.action === "guess") {
         if (!validOnlineGuess(room.mode, body.guess)) problem(400, "Enter a valid guess.");
         round.guesses.set(player.id, body.guess);
-        revealWhenReady(room);
+        if (room.mode === "question") nextQuestionPlayer(room, player.id);
+        else revealWhenReady(room);
         break;
       }
       if (room.mode !== "question") problem(409, "Clues are unavailable in this mode.");
-      const state = round.questions.get(player.id) || { used: Object.create(null), history: [] };
+      const state = round.questions;
       const used = state.used[body.question] || 0;
       const answer = round.questionBank.get(body.question)?.[used];
       if (state.history.length >= 9 || !answer) problem(409, "Choose an available clue or submit your guess.");
       state.used[body.question] = used + 1;
       state.history.push(answer);
-      round.questions.set(player.id, state);
+      nextQuestionPlayer(room, player.id);
       break;
     }
+    case "ink":
+    case "pick-doodle":
+    case "ready-doodle":
+    case "rank-doodle":
+    case "guess-doodle":
+      if (body.action === "guess-doodle") return doodleAction(room, player, body);
+      doodleAction(room, player, body);
+      break;
     case "next":
       requirePhase(room, "reveal");
       if (body.sequence !== room.sequence) problem(409, "This question is no longer current.");
@@ -276,7 +585,7 @@ function act(room, player, body) {
       }
       break;
     case "end":
-      requirePhase(room, "preparing", "guessing", "reveal");
+      requirePhase(room, "preparing", "guessing", ...doodlePhases);
       if (body.sequence !== room.sequence) problem(409, "This game is no longer current.");
       finishGame(room);
       break;
@@ -289,7 +598,8 @@ function act(room, player, body) {
   touch(room);
 }
 
-const api = { act, createRoom, expirePlayers, isAvatar, join, playerName, problem, removePlayer, requirePhase, snapshot };
+const api = { act, createRoom, doodleModes, expirePlayers, garticMinimumPoints, inkColours, isAvatar, join, maxPlayers, maxStrokes,
+  playerName, problem, removePlayer, requirePhase, snapshot, tick };
 if (typeof module === "object" && module.exports) module.exports = api;
 else root.PokedexRooms = api;
 })(globalThis);

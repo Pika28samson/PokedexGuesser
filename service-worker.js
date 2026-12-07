@@ -1,12 +1,13 @@
-const SHELL_CACHE = "pokedex-guesser-shell-v14";
+const SHELL_CACHE = "pokedex-guesser-shell-v20";
 const OFFLINE_CACHE = "pokedex-guesser-offline-v1";
 const appUrl = self.registration.scope;
 const shellUrls = [
   "./",
   "./static/online-score.js",
-  "./static/online.js?v=12",
-  "./static/online-room.js?v=10",
+  "./static/online.js?v=16",
+  "./static/online-room.js?v=15",
   "./static/online-webrtc.js",
+  "./static/online-doodle.js?v=4",
   "./static/manifest.json",
   "./static/logo.png",
   "./static/icon-192.png",
@@ -20,9 +21,9 @@ self.addEventListener("install", event => {
     if (!page.ok || !page.headers.get("Content-Type")?.includes("text/html")) {
       throw new Error("Could not save the game page");
     }
-    await cache.addAll(shellUrls.slice(1, 5).map(url => new Request(url, { cache: "reload" })));
+    await cache.addAll(shellUrls.slice(1, 6).map(url => new Request(url, { cache: "reload" })));
     await cache.put(appUrl, page);
-    await Promise.allSettled(shellUrls.slice(5).map(url => cache.add(new Request(url, { cache: "reload" }))));
+    await Promise.allSettled(shellUrls.slice(6).map(url => cache.add(new Request(url, { cache: "reload" }))));
     await self.skipWaiting();
   })());
 });

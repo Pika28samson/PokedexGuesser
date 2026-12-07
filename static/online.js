@@ -21,8 +21,12 @@
   let shownRound;
   let shownPhase;
   let roomEpoch = 0;
+  let deadlineTimer;
+  let localDeadline;
+  let clockDisplay;
   const answerFields = ["classicAnswer", "shinyAnswer", "questionAnswer", "nameAnswer", "submitAnswer"];
   const isHost = () => Boolean(room && room.host === room.me);
+  const canDoodle = () => isHost() && room.players.filter(player => !player.departed).length >= 3;
   const currentScreen = () => document.querySelector(".screen.active")?.id;
 
   function clearDrawing() {
@@ -92,15 +96,36 @@
   }
 
   function setRoomUI(active) {
-    for (const id of ["localPlayerCount", "playerNames"]) $(id).classList.toggle("hide", active);
-    $("setupBack").textContent = active ? "Leave room" : "Back";
     $("homeBtn").textContent = active ? "Leave game" : "Main menu";
     $("leaveOnlineResult").classList.toggle("hide", !active);
     $("leaderboardBack").classList.remove("hide");
+    $("turnTimeField").classList.toggle("hide", !active);
+    $("turnSeconds").disabled = !active;
+    if (!active) {
+      $("turnSeconds").value = 60;
+      $("doodleMode").classList.add("hide");
+    }
+  }
+
+  function updateClock(remaining) {
+    clearInterval(clockDisplay);
+    const element = $("roundTimer");
+    element.classList.toggle("hide", remaining === undefined);
+    localDeadline = remaining === undefined ? undefined : performance.now() + remaining * 1000;
+    if (localDeadline === undefined) return;
+    const draw = () => {
+      const seconds = Math.max(0, Math.ceil((localDeadline - performance.now()) / 1000));
+      element.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+    };
+    draw();
+    clockDisplay = setInterval(draw, 200);
   }
 
   function disconnect(message) {
     roomEpoch += 1;
+    clearTimeout(deadlineTimer);
+    updateClock();
+    doodle.reset();
     clearProfileRequest();
     const previousPeer = signaller;
     guest = authority = signaller = undefined;
@@ -123,20 +148,22 @@
   function receive(state) {
     if (!state || (room && state.revision <= room.revision)) return;
     if (state.phase === "closed") return disconnect("The host closed the room.");
+    const joining = !room;
     const changed = shownPhase !== state.phase;
     room = state;
     shownPhase = state.phase;
+    updateClock(state.doodle?.secondsLeft ?? state.secondsLeft);
     const host = isHost();
     if (room.phase === "lobby") {
       if (changed) {
-        clearDrawing();
+        if (joining) clearDrawing();
         $("lobbyName").value = room.players.find(player => player.id === room.me)?.name || "";
         screen("lobbyScreen");
       }
       $("roomCode").textContent = room.code;
       $("startOnline").classList.toggle("hide", !host);
       $("copyRoomCode").classList.toggle("hide", !host);
-      $("roomPlayers").replaceChildren(...room.players.map(player => {
+      $("roomPlayers").replaceChildren(...room.players.filter(player => !player.departed).map(player => {
         const line = document.createElement("li");
         const role = player.id === room.host ? "Host" : "Player";
         line.innerHTML = `${avatarMarkup(player)}<strong>${escapeHtml(player.name)}</strong>
@@ -157,10 +184,13 @@
         if (room.settings) {
           $("startingLives").value = room.settings.lives;
           $("roundLimit").value = room.settings.rounds;
+          $("turnSeconds").value = room.settings.turnSeconds;
         }
         screen("setupScreen");
       }
       if (room.phase === "modes") {
+        $("doodleMode").classList.remove("hide");
+        $("doodleMode").disabled = !canDoodle();
         if (changed) {
           screen("modesScreen");
           $("leaderboardButton").classList.remove("hide");
@@ -176,8 +206,25 @@
       }
       return;
     }
-    if (room.phase === "guessing" || room.phase === "reveal") {
+    if (room.doodle) {
       if (changed) status();
+      $("quizLayout").classList.add("hide");
+      $("doodlePanel").classList.remove("hide");
+      if (currentScreen() !== "gameScreen") screen("gameScreen");
+      $("roundTitle").textContent = `Round ${room.number}${room.settings.rounds ? ` of ${room.settings.rounds}` : ""}`;
+      const active = room.doodle.drawer || room.me;
+      game = {
+        players: room.players.map(player => ({ ...player, lives: room.mode === "gartic" ? Infinity : player.lives ?? Infinity })),
+        active: room.players.findIndex(player => player.id === active), roundResults: [],
+        awaitingNext: room.phase !== "drawing"
+      };
+      renderHud();
+      doodle.render(room);
+    } else if (room.phase === "guessing" || room.phase === "reveal") {
+      if (changed) status();
+      doodle.reset();
+      $("doodlePanel").classList.add("hide");
+      $("quizLayout").classList.remove("hide");
       showRound(changed);
     }
     if (room.phase === "finished") showFinal();
@@ -197,15 +244,27 @@
     }
     receive(Room.snapshot(current.room, current.player));
     failed.forEach(link => link.pipe.close());
+    scheduleDeadline(current);
   }
 
-  function cancelRequest(reason) {
+  function scheduleDeadline(current) {
+    clearTimeout(deadlineTimer);
+    const deadline = current.room.round?.deadline;
+    if (deadline === undefined || current.room.phase === "closed") return;
+    deadlineTimer = setTimeout(() => {
+      if (authority !== current) return;
+      if (Room.tick(current.room)) publish();
+      else scheduleDeadline(current);
+    }, Math.max(1, deadline - Date.now()));
+  }
+
+  function cancelRequest(reason, result) {
     if (!pendingRequest) return;
     const request = pendingRequest;
     pendingRequest = undefined;
     clearTimeout(request.timer);
     if (reason) request.reject(new Error(reason));
-    else request.resolve();
+    else request.resolve(result);
   }
 
   async function action(name, details = {}) {
@@ -215,12 +274,13 @@
     try {
       const payload = { action: name, ...details };
       status();
+      let result;
       if (authority) {
-        Room.act(authority.room, authority.player, payload);
-        publish();
+        result = Room.act(authority.room, authority.player, payload);
+        if (room.revision !== authority.room.revision) publish();
       } else {
         const id = ++requestId;
-        await new Promise((resolve, reject) => {
+        result = await new Promise((resolve, reject) => {
           pendingRequest = { id, resolve, reject, timer: setTimeout(() => cancelRequest("The host did not respond. Try again."), 12_000) };
           try {
             guest.pipe.send({ type: "action", id, payload });
@@ -230,14 +290,46 @@
         });
       }
       if (epoch === roomEpoch && name === "name") status("Profile saved.");
-      return true;
+      return result ?? true;
     } catch (error) {
+      if (authority && room?.revision !== authority.room.revision) publish();
       if (epoch === roomEpoch) status(error.message || "The update could not be sent.");
       return false;
     } finally {
       if (epoch === roomEpoch) sending = false;
     }
   }
+
+  function relayInk(painter, payload) {
+    const current = authority.room;
+    if (current.mode !== "gartic" || current.phase !== "drawing") return;
+    const message = { type: "ink", sequence: payload.sequence, strokes: payload.strokes };
+    for (const link of [...links]) {
+      if (!link.member || link.member.id === painter.id) continue;
+      // Drawings can be recovered from the full snapshot on the next phase change.
+      try { link.pipe.send(message); } catch { continue; }
+    }
+    if (painter.id !== authority.player.id) doodle.drawLive(message);
+  }
+
+  function sendInk(sequence, strokes) {
+    if (!seat || room.sequence !== sequence || room.phase !== "drawing") return;
+    const payload = { action: "ink", sequence, strokes };
+    if (authority) {
+      const phase = authority.room.phase;
+      try {
+        Room.act(authority.room, authority.player, payload);
+        relayInk(authority.player, payload);
+      } catch (error) {
+        if (phase !== authority.room.phase) publish();
+        else status(error.message);
+      }
+    } else {
+      try { guest.pipe.send({ type: "ink", payload }); } catch (error) { status(error.message); }
+    }
+  }
+
+  const doodle = window.PokedexDoodle.create({ action, sendInk, status, isHost });
 
   function dropLink(link) {
     clearTimeout(link.timer);
@@ -288,7 +380,6 @@
       if (message.type === "join" && !link.member) {
         Room.requirePhase(authority.room, "lobby");
         if (pendingProfiles) Room.problem(409, "The game is starting. Try again if the room stays open.");
-        if (authority.room.players.length >= 4) Room.problem(409, "This room is full.");
         link.member = Room.join(authority.room, Room.playerName(message.name));
         clearTimeout(link.timer);
         publish();
@@ -297,17 +388,23 @@
         Room.act(authority.room, link.member, { action: "name", name: message.profile?.name, avatar: message.profile?.avatar });
         pendingProfiles.peers.delete(link);
         finishProfileRequest();
+      } else if (message.type === "ink" && link.member) {
+        if (message.payload?.action !== "ink") return;
+        Room.act(authority.room, link.member, message.payload);
+        relayInk(link.member, message.payload);
       } else if (message.type === "action" && link.member && Number.isSafeInteger(message.id)) {
         if (!message.payload || typeof message.payload !== "object") Room.problem(400, "Invalid room action.");
-        Room.act(authority.room, link.member, message.payload);
-        link.pipe.send({ type: "ack", id: message.id });
+        const revision = authority.room.revision;
+        const result = Room.act(authority.room, link.member, message.payload);
+        link.pipe.send({ type: "ack", id: message.id, result });
         if (message.payload.action === "leave") {
           links.delete(link);
           setTimeout(() => link.pipe.close(), 400);
         }
-        publish();
+        if (authority.room.revision !== revision) publish();
       }
     } catch (error) {
+      if (shownPhase !== authority?.room.phase) publish();
       try {
         link.pipe.send({ type: "error", id: message.id, text: error.status ? error.message : "The host could not process that update." });
       } catch {
@@ -317,7 +414,7 @@
   }
 
   function acceptConnection(connection) {
-    if (!authority || connection.label !== "pokedex-room-v2") {
+    if (!authority || connection.label !== "pokedex-room-v6") {
       connection.close();
       return;
     }
@@ -326,7 +423,7 @@
 
   function acceptLink(makePipe) {
     const reason = authority.room.phase !== "lobby" ? "This game has already started."
-      : links.size >= 3 ? "This room is full." : "";
+      : links.size >= Room.maxPlayers - 1 ? "This room is full." : "";
     if (reason) {
       const timer = setTimeout(() => pipe.close(), 5000);
       const pipe = makePipe({
@@ -405,7 +502,7 @@
         if (error.type === "peer-unavailable") fail("Room not found. Check the code and try again.");
         else fail("Could not connect to the room. Try again.");
       });
-      const connection = peer.connect(Peer.roomId(code), { label: "pokedex-room-v2", reliable: true });
+      const connection = peer.connect(Peer.roomId(code), { label: "pokedex-room-v6", reliable: true });
       if (!connection) throw new Error("Could not start the connection. Try again.");
       return Peer.transport(connection, handlers);
     }, () => {
@@ -446,7 +543,9 @@
             try { link.pipe.send({ type: "profile", id: message.id, profile: profile() }); }
             catch { status("Could not send your profile."); }
           } else if (message.type === "ack" && pendingRequest?.id === message.id) {
-            cancelRequest();
+            cancelRequest(undefined, message.result);
+          } else if (message.type === "ink" && seat) {
+            doodle.drawLive(message);
           } else if (message.type === "error") {
             if (!seat) fail(message.text);
             else if (pendingRequest?.id === message.id) cancelRequest(message.text);
@@ -536,6 +635,21 @@
 
   async function makeClue(state) {
     const kind = state.mode;
+    if (Room.doodleModes.has(kind)) {
+      const pool = [...new Map(pokedex.filter(p => p.isDefault ?? p.id === p.speciesId).map(p => [p.display, p])).values()];
+      if (kind === "draw-battle") {
+        const pokemon = rand(pool);
+        return { options: [pokemon.display], pokemonId: pokemon.id };
+      }
+      const count = 4;
+      if (pool.length < count) throw new Error("The Pokémon roster is too small.");
+      const options = [];
+      while (options.length < count) {
+        const [pokemon] = pool.splice(Math.floor(Math.random() * pool.length), 1);
+        options.push(pokemon.display);
+      }
+      return { options };
+    }
     const roster = BASE_FORM_GUESS_MODES.has(kind)
       ? pokedex.filter(p => p.isDefault ?? p.id === p.speciesId) : pokedex;
     const session = { kind, current: kind === "shiny" ? null : await prepareRoundPokemon(rand(roster), kind) };
@@ -696,12 +810,15 @@
     const active = room.players.findIndex(player => player.id === room.me);
     const player = room.players[active];
     const locked = room.answered.includes(room.me);
-    const canAnswer = room.phase === "guessing" && !locked && player.lives !== 0;
+    const isQuestion = room.mode === "question";
+    const canAnswer = room.phase === "guessing" && !locked && player.lives !== 0 && (!isQuestion || room.questions.active === room.me);
     game = {
       kind: room.mode, flow: NUMERIC_MODES.has(room.mode) ? "classic" : "guess",
       roster: BASE_FORM_GUESS_MODES.has(room.mode) ? pokedex.filter(p => p.isDefault ?? p.id === p.speciesId) : pokedex,
       players: room.players.map(p => ({ ...p, lives: p.lives === null ? Infinity : p.lives })),
-      active, awaitingNext: !canAnswer,
+      active: isQuestion ? room.players.findIndex(p => p.id === room.questions.active) : active,
+      awaitingNext: isQuestion ? room.phase !== "guessing" : !canAnswer,
+      onlineCanAnswer: canAnswer,
       onlineTarget: { label: escapeHtml(String(room.clue.label || "")) },
       roundResults: room.answered.map(id => ({ playerIndex: room.players.findIndex(p => p.id === id) }))
     };
@@ -712,6 +829,7 @@
     if (reset || changed || room.mode === "question") showPrompt();
     if (reset) {
       for (const id of answerFields) $(id).classList.add("hide");
+      $("submitAnswer").textContent = "Submit guess";
       if (canAnswer && room.mode !== "question") renderAnswerControls();
     }
     if (!canAnswer) {
@@ -729,8 +847,10 @@
       reveal();
     } else {
       $("feedback").classList.add("hide");
-      $("turnStatus").textContent = canAnswer ? "Submit your own guess"
-        : player.lives === 0 ? "Eliminated. Watching the round." : `Guess locked. Waiting for ${room.waiting} more.`;
+      const current = room.players.find(p => p.id === room.questions?.active);
+      $("turnStatus").textContent = canAnswer ? isQuestion ? "Your turn" : "Submit your own guess"
+        : player.lives === 0 ? "Eliminated. Watching the round." : isQuestion ? `${current?.name || "Another player"} is taking a turn.`
+          : `Guess locked. Waiting for ${room.waiting} more.`;
     }
   }
 
@@ -747,17 +867,18 @@
       <ul class="answer-list result-list">${room.results.map(result => {
         const player = room.players.find(p => p.id === result.id);
         const guess = result.guess;
-        const guessLabel = typeof guess === "string" ? guess : typeof guess === "number" ? round(guess)
+        const guessLabel = result.timedOut ? "Time ran out" : typeof guess === "string" ? guess : typeof guess === "number" ? round(guess)
           : Array.isArray(guess) ? guess.map(round).join(" · ") : pokedex.find(p => p.id === guess.id)?.display || `#${guess.speciesId}`;
         return `<li class="answer-row"><div class="result-line"><strong>${avatarMarkup(player)}${escapeHtml(player.name)}</strong>
           <span class="result-points">+${result.points} pts</span>${result.lostLife ? '<span class="result-life">-1 life</span>' : ""}</div>
-          ${room.mode === "shiny" ? `<p>Picked colour ${colourSwatch(safeColour(guess))}</p>`
+          ${result.timedOut ? "<p>Time ran out.</p>" : room.mode === "shiny" ? `<p>Picked colour ${colourSwatch(safeColour(guess))}</p>`
             : `<p>Guess: ${escapeHtml(String(guessLabel))}</p>`}</li>`;
       }).join("")}</ul></div>`;
     $("feedback").classList.remove("hide");
   }
 
   function showFinal() {
+    doodle.reset();
     game = undefined;
     const players = room.players.filter(player => !player.departed).sort((a, b) => b.score - a.score);
     const best = players[0]?.score;
@@ -770,7 +891,7 @@
   }
 
   async function submit() {
-    if (room?.phase !== "guessing" || game?.awaitingNext || sending) return;
+    if (room?.phase !== "guessing" || !game?.onlineCanAnswer || sending) return;
     if (room.mode === "question" && $("questionAction").value === "question") {
       await action("ask", { sequence: room.sequence, question: $("questionChoice").value });
       return;
@@ -790,7 +911,7 @@
       guess = { id: pokemon.id, speciesId: pokemon.speciesId };
     }
     $("submitAnswer").disabled = true;
-    if (!await action("guess", { sequence: room.sequence, guess }) && game && !game.awaitingNext) {
+    if (!await action("guess", { sequence: room.sequence, guess }) && game?.onlineCanAnswer) {
       $("submitAnswer").disabled = false;
     }
   }
@@ -802,7 +923,7 @@
   }
 
   function leaveGame() {
-    if (!isHost() || !["preparing", "guessing", "reveal"].includes(room.phase)) return;
+    if (!isHost() || !(room.doodle || ["preparing", "guessing", "reveal"].includes(room.phase))) return;
     if (window.confirm("End this game and show the results? The room will stay open.")) {
       return action("end", { sequence: room.sequence });
     }
@@ -817,11 +938,6 @@
   $("startOnline").addEventListener("click", startWithProfiles);
   $("leaveOnline").addEventListener("click", leave);
   $("leaveOnlineResult").addEventListener("click", leave);
-  $("setupBack").addEventListener("click", event => {
-    if (!seat) return;
-    event.stopPropagation();
-    leave();
-  });
   $("leaderboardButton").addEventListener("click", event => {
     if (!seat) return;
     event.stopPropagation();
@@ -838,13 +954,15 @@
   });
 
   window.OnlineGame = {
-    active: () => Boolean(seat), isHost, leaveGame, submit, showQuestionControls, avatarMarkup,
-    setup: () => action("setup", { lives: $("startingLives").valueAsNumber, rounds: $("roundLimit").valueAsNumber }),
+    active: () => Boolean(seat), isHost, canDoodle, leaveGame, submit, showQuestionControls, avatarMarkup,
+    setup: () => action("setup", { lives: $("startingLives").valueAsNumber, rounds: $("roundLimit").valueAsNumber, turnSeconds: $("turnSeconds").valueAsNumber }),
     mode: (mode, stats) => action("mode", { mode, stats }),
-    backToSetup: () => window.confirm("Go back to game setup?") && action("setup"),
+    backToLobby: () => isHost() && window.confirm("Go back to the online lobby?") && action("lobby"),
+    backToModes: async destination => {
+      if (isHost() && await action("modes") && room?.phase === "modes") screen(destination);
+    },
     next: () => isHost() && action("next", { sequence: room.sequence }),
-    leaveResults: destination => isHost() && (destination === "replay" ? action("again")
-      : action("setup", { lives: room.settings.lives, rounds: room.settings.rounds }))
+    leaveResults: destination => isHost() && action(destination === "replay" ? "again" : "modes")
   };
 
 })();

@@ -2,6 +2,7 @@
   "use strict";
 
   const SHINY_COLOUR_LIMIT = .24;
+  const SHINY_LIGHTNESS_WEIGHT = .7;
 
   function rgbToOklab([r, g, b]) {
     const [red, green, blue] = [r, g, b].map(value => {
@@ -18,13 +19,13 @@
     ];
   }
 
-  function colourDistance(a, b) {
-    return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  function colourDistance(a, b, lightnessWeight = 1) {
+    return Math.hypot((a[0] - b[0]) * lightnessWeight, a[1] - b[1], a[2] - b[2]);
   }
 
   function shinyPoints(guess, answer) {
     const toOklab = hex => rgbToOklab(hex.slice(1).match(/../g).map(channel => parseInt(channel, 16)));
-    const distance = colourDistance(toOklab(guess), toOklab(answer));
+    const distance = colourDistance(toOklab(guess), toOklab(answer), SHINY_LIGHTNESS_WEIGHT);
     return distance >= SHINY_COLOUR_LIMIT ? 0 : Math.max(1, Math.round(100 * (1 - distance / SHINY_COLOUR_LIMIT)));
   }
 
