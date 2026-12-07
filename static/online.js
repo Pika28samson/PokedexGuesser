@@ -261,6 +261,17 @@
         const role = player.id === room.host ? "Host" : "Player";
         line.innerHTML = `${avatarMarkup(player)}<strong>${escapeHtml(player.name)}</strong>
           <span class="room-player-role">${role}${player.id === room.me ? " · You" : ""}</span>`;
+        if (host && player.id !== room.host) {
+          const kick = document.createElement("button");
+          kick.type = "button";
+          kick.className = "ghost room-kick";
+          kick.textContent = "Kick";
+          kick.setAttribute("aria-label", `Kick ${player.name}`);
+          kick.addEventListener("click", () => {
+            if (!pendingProfiles) action("kick", { playerId: player.id });
+          });
+          line.append(kick);
+        }
         return line;
       }));
     } else if (["setup", "modes", "preparing"].includes(room.phase)) {
@@ -388,6 +399,18 @@
       let result;
       if (authority) {
         result = Room.act(authority.room, authority.player, payload);
+        if (name === "kick") {
+          for (const link of links) {
+            if (link.member?.id !== result) continue;
+            links.delete(link);
+            try {
+              link.pipe.send({ type: "kicked" });
+              setTimeout(() => link.pipe.close(), 400);
+            } catch {
+              link.pipe.close();
+            }
+          }
+        }
         if (room.revision !== authority.room.revision) publish();
         else checkpointHost();
       } else {
@@ -675,6 +698,9 @@
             saveRoomSession({ code, name, token: message.token });
           } else if (message.type === "seat-replaced") {
             disconnect("Your seat was reopened in another tab.");
+          } else if (message.type === "kicked") {
+            if (seat) disconnect("The host removed you from the lobby.");
+            else fail("The host removed you from the lobby.");
           } else if (message.type === "profile-request" && room?.phase === "lobby") {
             try { link.pipe.send({ type: "profile", id: message.id, profile: profile() }); }
             catch { status("Could not send your profile."); }

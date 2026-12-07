@@ -585,7 +585,7 @@ function startGame(room) {
 
 function act(room, player, body) {
   tick(room);
-  if (["lock", "lobby", "modes", "setup", "mode", "clue", "next", "again", "end"].includes(body.action) && player.id !== room.host) {
+  if (["lock", "lobby", "modes", "setup", "mode", "clue", "next", "again", "end", "kick"].includes(body.action) && player.id !== room.host) {
     problem(403, "Only the host can do that.");
   }
   switch (body.action) {
@@ -699,6 +699,13 @@ function act(room, player, body) {
       if (body.sequence !== room.sequence) problem(409, "This game is no longer current.");
       finishGame(room);
       break;
+    case "kick": {
+      requirePhase(room, "lobby");
+      const member = room.players.find(candidate => candidate.id === body.playerId && !candidate.departed);
+      if (!member || member.id === room.host) problem(400, "Choose a guest in the lobby to remove.");
+      removePlayer(room, member);
+      return member.id;
+    }
     case "leave":
       removePlayer(room, player);
       return;

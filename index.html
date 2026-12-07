@@ -335,6 +335,20 @@
     #roomPlayers { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 8px; list-style: none; padding: 0; }
     #roomPlayers li { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); overflow-wrap: anywhere; }
     .room-player-role { font-size: .75rem; color: var(--muted); }
+    #roomPlayers li:has(.room-kick) { flex-wrap: nowrap; }
+    #roomPlayers li:has(.room-kick) strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #roomPlayers .room-kick {
+      flex: none;
+      margin-inline-start: auto;
+      padding: 0;
+      border: 0;
+      background: none;
+      box-shadow: none;
+      color: var(--danger-ink);
+      font-size: .8rem;
+    }
+    #roomPlayers .room-kick:hover { text-decoration: underline; }
+    #roomPlayers .room-kick:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
     .marked-sprite { position: relative; display: inline-block; max-width: 100%; line-height: 0; }
     .shiny-clue { width: 100%; }
     .marked-sprite img { display: block; }
@@ -5026,9 +5040,9 @@
   <div class="emote-stream" id="emoteStream" aria-live="polite"></div>
   <details class="room-emotes hide" id="roomEmotes"><summary>Emotes</summary><div id="emoteOptions" class="emote-options"></div></details>
   <script src="./static/invite-qr.js"></script>
-  <script src="./static/online-room.js?v=22"></script>
+  <script src="./static/online-room.js?v=23"></script>
   <script src="./static/online-webrtc.js"></script>
   <script src="./static/online-doodle.js?v=7"></script>
-  <script src="./static/online.js?v=24"></script>
+  <script src="./static/online.js?v=25"></script>
 </body>
 </html>
