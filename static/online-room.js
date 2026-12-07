@@ -4,13 +4,16 @@
 const { scoreOnlineGuess, validOnlineGuess } = typeof module === "object" && module.exports
   ? require("./online-score.js") : root.PokedexScoring;
 const disconnectLimit = 90_000;
+const marathonModes = Object.freeze({ shadow: 3, specific: 2, stats: 1, shiny: 3, measurements: 2,
+  pixel: 3, number: 1, description: 1, "draw-battle": 2, gartic: 2 });
+const maxMarathonFrequency = 5;
 const maxPlayers = 6;
 const garticMinimumPoints = 50;
 const doodleModes = new Set(["draw-battle", "gartic"]);
 const doodlePhases = ["countdown", "preview", "picking", "drawing", "final-guess", "ranking", "reveal"];
 const inkColours = ["#222838", "#ffffff", "#e53d4f", "#f18a31", "#f4ce40", "#39a95c", "#288ce8", "#8450cd", "#ed72aa", "#845632"];
 const modes = new Set(["shadow", "pixel", "shiny", "best", "total", "all", "specific", "stats",
-  "height", "weight", "number", "description", "question", ...doodleModes]);
+  "height", "weight", "number", "description", "question", "marathon", ...doodleModes]);
 
 function randomHex(size) {
   return Array.from(crypto.getRandomValues(new Uint8Array(size)), byte => byte.toString(16).padStart(2, "0")).join("");
@@ -76,7 +79,7 @@ function revealWhenReady(room) {
   if (room.players.some(player => eligible(room, player) && !round.guesses.has(player.id) && !round.timedOut.has(player.id))) return;
   round.results = room.players.filter(player => round.guesses.has(player.id)).map(player => {
     const guess = round.guesses.get(player.id);
-    const turn = round.questions.history.length + 1;
+    const turn = round.questions.finalTurn ?? round.questions.history.length + 1;
     const result = scoreOnlineGuess(room.mode, round.answer, guess, turn);
     const lostLife = result.lose && player.lives > 0 && player.lives !== null;
     player.score += result.points;
@@ -129,11 +132,36 @@ function expirePlayers(room, now) {
   }
 }
 
+function reserveSeat(room, player, now = Date.now()) {
+  if (player.departed || player.id === room.host || room.phase === "closed") return;
+  player.rejoinUntil ??= now + disconnectLimit;
+  touch(room);
+}
+
+function resumeSeat(room, token, now = Date.now()) {
+  if (typeof token !== "string" || !/^[0-9a-f]{48}$/.test(token) || room.phase === "closed") return;
+  const player = room.players.find(member => member.id !== room.host && !member.departed && member.token === token);
+  if (!player || (player.rejoinUntil !== undefined && player.rejoinUntil <= now)) return;
+  delete player.rejoinUntil;
+  player.seen = now;
+  touch(room);
+  return player;
+}
+
+function expireReservedSeats(room, now = Date.now()) {
+  for (const player of room.players) {
+    if (!player.departed && player.rejoinUntil !== undefined && player.rejoinUntil <= now) {
+      delete player.rejoinUntil;
+      removePlayer(room, player);
+    }
+  }
+}
+
 function snapshot(room, player) {
   const round = room.round;
   const result = {
     phase: room.phase, code: room.code, revision: room.revision, host: room.host, me: player.id,
-    mode: room.mode, settings: room.settings, sequence: room.sequence, number: room.number,
+    mode: room.mode, matchMode: room.matchMode ?? room.mode, settings: room.settings, sequence: room.sequence, number: room.number,
     players: room.players.map(({ id, name, avatar, score, wins, total, lives, departed }) =>
       ({ id, name, avatar, score, wins, total, lives, departed }))
   };
@@ -145,7 +173,7 @@ function snapshot(room, player) {
   if (round && ["guessing", "reveal"].includes(room.phase)) {
     result.clue = round.clue;
     result.answered = [...round.guesses.keys(), ...round.timedOut];
-    result.waiting = room.players.filter(member => eligible(room, member) && !result.answered.includes(member.id)).length;
+    result.waitingFor = room.players.filter(member => eligible(room, member) && !result.answered.includes(member.id)).map(member => member.id);
     result.secondsLeft = secondsLeft(round);
     if (room.mode === "question") {
       result.questions = { ...round.questions, limits: round.limits, active: round.active };
@@ -165,7 +193,9 @@ function secondsLeft(round) {
 
 function lastRound(room) {
   const remaining = room.players.filter(player => !player.departed && player.lives !== 0).length;
-  return (room.settings.rounds > 0 && room.number >= room.settings.rounds) || remaining < (doodleModes.has(room.mode) ? 3 : 1);
+  if (room.settings.rounds > 0 && room.number >= room.settings.rounds) return true;
+  if (room.matchMode === "marathon") return !marathonOptions(room.settings.marathonWeights, remaining).length;
+  return remaining < (doodleModes.has(room.mode) ? 3 : 1);
 }
 
 function requirePhase(room, ...phases) {
@@ -192,9 +222,10 @@ function openRound(room, body) {
   }
   if (["best", "total", "specific", "height", "weight"].includes(room.mode)) {
     const target = body.answer.target;
-    if (!target || ![target.value, target.tolerance, target.exact].every(Number.isFinite)
-        || target.tolerance <= 0 || target.exact < 0 || target.exact > 100) problem(400, "Invalid numeric clue.");
-    answer.target = { value: target.value, tolerance: target.tolerance, exact: target.exact };
+    if (!target || ![target.value, target.tolerance].every(Number.isFinite) || target.tolerance <= 0) {
+      problem(400, "Invalid numeric clue.");
+    }
+    answer.target = { value: target.value, tolerance: target.tolerance };
   }
   if (room.mode === "shiny") {
     const { colour, shiny, marker } = body.answer;
@@ -245,7 +276,7 @@ function openDoodle(room, body) {
     problem(400, "Could not prepare the drawing prompts.");
   }
   const participants = room.players.filter(player => !player.departed && player.lives !== 0).map(player => player.id);
-  if (participants.length < 3) return finishGame(room);
+  if (participants.length < 3) return room.matchMode === "marathon" ? prepareRound(room) : finishGame(room);
   const drawer = gartic ? participants[Math.floor(Math.random() * participants.length)] : undefined;
   room.round = { doodle: true, participants, drawer, options, prompt: gartic ? undefined : options[0],
     pokemonId: gartic ? undefined : body.pokemonId, drawings: new Map(), ready: new Set(), ballots: new Map(), results: [] };
@@ -271,11 +302,25 @@ function doodleSnapshot(room, player) {
   const showGallery = !gartic && (room.phase === "ranking" || reveal);
   const eligibleIds = showGallery && !reveal ? new Set(doodleMembers(room).map(member => member.id)) : null;
   const gallery = showGallery ? [...round.gallery].filter(([, id]) => !eligibleIds || eligibleIds.has(id)) : [];
+  const waitingFor = doodleMembers(room).filter(member => {
+    if (room.phase === "ranking") return !round.ballots.has(member.id);
+    if (room.phase === "drawing" && !gartic) return !round.ready.has(member.id);
+    return room.phase === "final-guess" && member.id !== round.drawer && !round.finalAttempts.has(member.id) &&
+      !round.results.some(result => result.id === member.id);
+  }).map(member => member.id);
+  if (showGallery && reveal) {
+    const points = new Map(round.results.map(result => [result.id, result.points]));
+    gallery.sort(([, a], [, b]) => (points.get(b) ?? -1) - (points.get(a) ?? -1));
+  } else if (eligibleIds?.has(player.id)) {
+    const ownIndex = gallery.findIndex(([, id]) => id === player.id);
+    if (ownIndex !== -1) gallery.push(gallery.splice(ownIndex, 1)[0]);
+  }
   return {
     drawer: round.drawer, participants: round.participants, secondsLeft: secondsLeft(round),
     options: isDrawer && room.phase === "picking" ? round.options : undefined,
     prompt: (!gartic && room.phase !== "countdown") || isDrawer || reveal ? round.prompt : undefined,
     ready: [...round.ready], voted: [...round.ballots.keys()],
+    waitingFor, ownStrokes: room.phase === "drawing" ? round.drawings.get(player.id) : undefined,
     pokemonId: showGallery || (canSeePreview && room.phase === "preview") ? round.pokemonId : undefined,
     previewSpriteId: canSeePreview && room.phase === "countdown" ? round.pokemonId : undefined,
     gallery: showGallery ? gallery.map(([drawing]) => drawing) : undefined,
@@ -305,22 +350,24 @@ function advanceDoodlePreview(room) {
 
 function rankDoodles(room) {
   const round = room.round;
-  const totals = new Map([...round.gallery.values()].map(id => [id, 0]));
-  const participating = new Set(doodleMembers(room).map(player => player.id));
-  for (const [voter, choices] of round.ballots) {
-    if (!participating.has(voter)) continue;
-    const ranked = choices.filter(id => participating.has(id));
-    ranked.forEach((id, index) => {
-      if (index < ranked.length - 1) totals.set(id, totals.get(id) + ([100, 50, 25][index] || 0));
-    });
-  }
   const members = doodleMembers(room);
-  const scores = members.map(player => totals.get(player.id));
-  const lowest = Math.min(...scores);
-  const uniqueLast = scores.filter(score => score === lowest).length === 1;
+  const totals = new Map(members.map(player => [player.id, 0]));
+  const hasVotes = members.some(player => round.ballots.has(player.id));
+  for (const { id: voter } of members) {
+    const ranked = round.ballots.get(voter)?.filter(id => totals.has(id)) || [];
+    const ranks = new Map(ranked.map((id, index) => [id, index + 1]));
+    // A missing ballot contributes the middle rank to each other drawing.
+    for (const [id, total] of totals) {
+      if (id !== voter) totals.set(id, total + (ranks.get(id) ?? members.length / 2));
+    }
+  }
+  const tally = [...totals.values()].sort((a, b) => a - b);
+  const placementPoints = [120, 80, 60, 40, 20];
   round.results = members.map(player => {
-    const points = totals.get(player.id);
-    const lostLife = uniqueLast && points === lowest && player.lives !== null;
+    const total = totals.get(player.id);
+    const last = hasVotes && total === tally.at(-1);
+    const points = hasVotes && !last ? placementPoints[tally.indexOf(total)] : 0;
+    const lostLife = last && player.lives !== null;
     if (lostLife) player.lives -= 1;
     player.score += points;
     return { id: player.id, points, lostLife };
@@ -496,15 +543,37 @@ function requireMode(room, mode) {
   if (doodleModes.has(mode) && room.players.filter(member => !member.departed).length < 3) problem(400, "Doodle needs at least three players.");
 }
 
+function marathonOptions(weights, players) {
+  return players ? Object.entries(weights).filter(([mode, weight]) => weight > 0 && (players >= 3 || !doodleModes.has(mode))) : [];
+}
+
+function prepareRound(room) {
+  if (room.matchMode === "marathon") {
+    const count = room.players.filter(member => !member.departed && member.lives !== 0).length;
+    const mode = pickMarathonMode(room.settings.marathonWeights, count);
+    if (!mode) return finishGame(room);
+    room.mode = mode;
+  }
+  room.phase = "preparing";
+  room.round = undefined;
+  room.sequence += 1;
+}
+
+function pickMarathonMode(weights, players) {
+  const options = marathonOptions(weights, players);
+  let choice = Math.random() * options.reduce((total, [, weight]) => total + weight, 0);
+  const mode = options.find(([, weight]) => (choice -= weight) < 0)?.[0];
+  return mode === "measurements" ? (Math.random() < .5 ? "height" : "weight") : mode;
+}
+
 function startGame(room) {
   room.players.forEach(member => {
     member.score = 0;
-    member.lives = member.departed ? 0 : room.mode === "gartic" ? null : room.settings.lives || null;
+    member.lives = member.departed ? 0 : (room.matchMode ?? room.mode) === "gartic" ? null : room.settings.lives || null;
   });
   room.round = undefined;
   room.number = 1;
-  room.sequence += 1;
-  room.phase = "preparing";
+  prepareRound(room);
 }
 
 function act(room, player, body) {
@@ -535,7 +604,16 @@ function act(room, player, body) {
       requireMode(room, room.mode);
       const turnSeconds = body.turnSeconds ?? 60;
       if (!integer(body.lives) || !integer(body.rounds) || !integer(turnSeconds) || (turnSeconds !== 0 && turnSeconds < 5) || turnSeconds > 600) problem(400, "Enter valid settings. Turn time must be 0 for unlimited or 5 to 600 seconds.");
-      room.settings = { lives: body.lives, rounds: body.rounds, turnSeconds, stats: room.stats };
+      const settings = { lives: body.lives, rounds: body.rounds, turnSeconds, stats: room.stats };
+      if (room.mode === "marathon") {
+        const weights = Object.fromEntries(Object.keys(marathonModes).map(mode => [mode, body.marathonWeights?.[mode]]));
+        if (!Object.values(weights).every(weight => integer(weight) && weight <= maxMarathonFrequency)) {
+          problem(400, "Set each Marathon frequency to a whole number from 0 to 5.");
+        }
+        if (!marathonOptions(weights, room.players.filter(member => !member.departed).length).length) problem(400, "Set at least one available Marathon mode above 0.");
+        settings.marathonWeights = weights;
+      }
+      room.settings = settings;
       startGame(room);
       break;
     }
@@ -548,13 +626,14 @@ function act(room, player, body) {
         problem(400, "Choose at least one stat.");
       }
       room.mode = mode;
-      room.stats = mode === "specific" ? [...new Set(stats)] : [];
+      room.matchMode = mode;
+      room.stats = mode === "specific" ? [...new Set(stats)] : mode === "marathon" ? ["hp", "attack", "defense", "special-attack", "special-defense", "speed"] : [];
       room.phase = "setup";
       break;
     }
     case "again":
       requirePhase(room, "finished");
-      requireMode(room, room.mode);
+      requireMode(room, room.matchMode ?? room.mode);
       startGame(room);
       break;
     case "clue":
@@ -569,6 +648,12 @@ function act(room, player, body) {
       if (room.mode === "question" && round.active !== player.id) problem(409, "Wait for your turn.");
       if (body.action === "guess") {
         if (!validOnlineGuess(room.mode, body.guess)) problem(400, "Enter a valid guess.");
+        if (room.mode === "question" && !round.questions.finalTurn && body.guess.id === round.answer.id) {
+          round.questions.finalTurn = round.questions.history.length + 1;
+          round.questions.firstSolver = player.id;
+          round.guesses.clear();
+          round.timedOut.clear();
+        }
         round.guesses.set(player.id, body.guess);
         if (room.mode === "question") nextQuestionPlayer(room, player.id);
         else revealWhenReady(room);
@@ -578,7 +663,7 @@ function act(room, player, body) {
       const state = round.questions;
       const used = state.used[body.question] || 0;
       const answer = round.questionBank.get(body.question)?.[used];
-      if (state.history.length >= 9 || !answer) problem(409, "Choose an available clue or submit your guess.");
+      if (state.finalTurn || state.history.length >= 9 || !answer) problem(409, "Choose an available clue or submit your guess.");
       state.used[body.question] = used + 1;
       state.history.push(answer);
       nextQuestionPlayer(room, player.id);
@@ -599,8 +684,7 @@ function act(room, player, body) {
         finishGame(room);
       } else {
         room.number += 1;
-        room.sequence += 1;
-        room.phase = "preparing";
+        prepareRound(room);
       }
       break;
     case "end":
@@ -617,8 +701,8 @@ function act(room, player, body) {
   touch(room);
 }
 
-const api = { act, createRoom, doodleModes, expirePlayers, garticMinimumPoints, inkColours, isAvatar, join, maxPlayers, maxStrokes,
-  playerName, problem, removePlayer, requirePhase, snapshot, tick };
+const api = { act, createRoom, doodleModes, expirePlayers, expireReservedSeats, garticMinimumPoints, inkColours, isAvatar, join, marathonModes, marathonOptions, maxMarathonFrequency, maxPlayers, maxStrokes,
+  pickMarathonMode, playerName, problem, removePlayer, requirePhase, reserveSeat, resumeSeat, snapshot, tick };
 if (typeof module === "object" && module.exports) module.exports = api;
 else root.PokedexRooms = api;
 })(globalThis);

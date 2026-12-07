@@ -30,7 +30,7 @@
     }
   }
 
-  function create({ action, sendInk, status, isHost }) {
+  function create({ action, sendInk, status, isHost, waitingText }) {
     const panel = $("doodlePanel");
     let state;
     let view;
@@ -174,7 +174,11 @@
           <button id="doodleClear" type="button">Clear</button>${gartic ? "" : '<button class="primary" id="doodleReady" type="button">Ready</button>'}</div>` : ""}
         ${final ? "" : guessForm}`;
       canvas = panel.querySelector("canvas");
-      if (draw) bindCanvas();
+      if (draw) {
+        strokes = [...(state.doodle.ownStrokes || [])];
+        paint(canvas, strokes);
+        bindCanvas();
+      }
       $("doodleReady")?.addEventListener("click", async event => {
         const button = event.currentTarget;
         button.disabled = true;
@@ -385,6 +389,7 @@
       } else state = nextState;
 
       const ready = state.doodle.ready.includes(state.me);
+      const waiting = waitingText(state.players, state.doodle.waitingFor.filter(id => id !== state.me));
       if (["drawing", "final-guess"].includes(state.phase)) {
         const { draw, gartic } = permissions();
         if (gartic && !draw && canvas) {
@@ -398,11 +403,12 @@
           $("doodleReady").textContent = "Ready";
         }
         updateGuessCount();
-        $("turnStatus").textContent = state.phase === "final-guess" ? "Final chance to guess" : gartic ? draw ? "Your turn to draw" : "Guess while the drawing updates"
-          : `${state.doodle.ready.length} ready${ready ? " · Waiting for the other drawings" : ""}`;
+        $("turnStatus").textContent = state.phase === "final-guess" ? (permissions().guess ? "Final chance to guess" : waiting || "Final guesses are locked")
+          : gartic ? draw ? "Your turn to draw" : "Guess while the drawing updates" : ready ? waiting || "Drawing submitted" : `${state.doodle.ready.length} ready`;
       } else if (state.phase === "ranking") {
         updateRanking();
-        $("turnStatus").textContent = `${state.doodle.voted.length} rankings submitted`;
+        $("turnStatus").textContent = state.doodle.voted.includes(state.me) || !state.doodle.waitingFor.includes(state.me)
+          ? waiting || "Voting complete" : `${state.doodle.voted.length} rankings submitted`;
       } else {
         $("turnStatus").textContent = { reveal: "Round complete", picking: "Choosing a Pokémon", countdown: "Preview starts in", preview: "Drawing starts in" }[state.phase];
       }

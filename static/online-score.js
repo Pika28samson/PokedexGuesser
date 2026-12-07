@@ -3,6 +3,7 @@
 
   const SHINY_COLOUR_LIMIT = .24;
   const SHINY_LIGHTNESS_WEIGHT = .7;
+  const SHINY_HUE_WEIGHT = 1.5;
 
   function rgbToOklab([r, g, b]) {
     const [red, green, blue] = [r, g, b].map(value => {
@@ -23,9 +24,45 @@
     return Math.hypot((a[0] - b[0]) * lightnessWeight, a[1] - b[1], a[2] - b[2]);
   }
 
+  function rampPosition(value, start, end) {
+    return Math.max(0, Math.min(1, (value - start) / (end - start)));
+  }
+
+  function smoothRamp(position) {
+    return position ** 2 * (3 - 2 * position);
+  }
+
+  function rampArea(value, start, end) {
+    const position = rampPosition(value, start, end);
+    return (end - start) * position ** 3 * (1 - position / 2) + Math.max(0, value - end);
+  }
+
+  function shinyLightness(lightness) {
+    // Map each swatch before comparing it so a closer grey always scores at least as well.
+    const shadowArea = rampArea(lightness, .105, .18) - rampArea(lightness, .21, .36);
+    return lightness + .75 * shadowArea;
+  }
+
   function shinyPoints(guess, answer) {
     const toOklab = hex => rgbToOklab(hex.slice(1).match(/../g).map(channel => parseInt(channel, 16)));
-    const distance = colourDistance(toOklab(guess), toOklab(answer), SHINY_LIGHTNESS_WEIGHT);
+    const from = toOklab(guess);
+    const to = toOklab(answer);
+    const fromChroma = Math.hypot(from[1], from[2]);
+    const toChroma = Math.hypot(to[1], to[2]);
+    const chromaDifference = fromChroma - toChroma;
+    const hueDistanceSquared = Math.max(0, (from[1] - to[1]) ** 2 + (from[2] - to[2]) ** 2 - chromaDifference ** 2);
+    const darker = Math.min(from[0], to[0]);
+    const hueVisibility = rampPosition(darker, .15, .4);
+    const hueWeight = 1 + (SHINY_HUE_WEIGHT - 1) * hueVisibility;
+    const shadowStrength = smoothRamp(rampPosition(darker, .105, .18)) * (1 - smoothRamp(rampPosition(darker, .21, .36)));
+    // A clear shared hue makes changes in brightness and saturation less costly.
+    const chromaStrength = smoothRamp(rampPosition(Math.min(fromChroma, toChroma), .04, .10));
+    const hueCosine = chromaStrength ? (from[1] * to[1] + from[2] * to[2]) / (fromChroma * toChroma) : 0;
+    const hueAgreement = smoothRamp(rampPosition(hueCosine, .866, .99));
+    const sharedHue = hueAgreement * chromaStrength * smoothRamp(rampPosition(darker, .36, .6));
+    const lightnessDistance = SHINY_LIGHTNESS_WEIGHT * (shinyLightness(from[0]) - shinyLightness(to[0])) * (1 - .34 * sharedHue);
+    const colourDifference = Math.hypot(chromaDifference * (1 - .25 * sharedHue), hueWeight * Math.sqrt(hueDistanceSquared));
+    const distance = Math.hypot(lightnessDistance, colourDifference * (1 + 3.4 * shadowStrength));
     return distance >= SHINY_COLOUR_LIMIT ? 0 : Math.max(1, Math.round(100 * (1 - distance / SHINY_COLOUR_LIMIT)));
   }
 
@@ -56,18 +93,18 @@
     if (mode === "all") {
       const diffs = answer.stats.map((stat, index) => Math.abs(stat - guess[index]));
       const total = diffs.reduce((sum, diff) => sum + diff, 0);
-      points = diffs.reduce((sum, diff) => sum + scoreDiff(diff, 45, 25, 8), total === 0 ? 80 : 0);
+      points = diffs.reduce((sum, diff) => sum + scoreDiff(diff, 45, 25, 8), total === 0 ? 52 : 0);
       return { points, lose: total > 150 };
     }
     if (mode === "shiny") {
       points = shinyPoints(guess, answer.colour);
     } else if (answer.target) {
-      const { value, tolerance, exact } = answer.target;
+      const { value, tolerance } = answer.target;
       const diff = Math.abs(guess - value);
-      points = scoreDiff(diff, tolerance, 100, exact) + (diff === 0 ? exact : 0);
+      points = scoreDiff(diff, tolerance, 100, mode === "total" ? 20 : 50);
     } else if (mode === "number") {
       const diff = Math.abs(guess.speciesId - answer.speciesId);
-      points = scoreDiff(diff, 150, 100, 60) + (diff === 0 ? 60 : 0);
+      points = scoreDiff(diff, 150, 100, 50);
     } else {
       points = guess.id === answer.id ? mode === "question" ? questionScore(turn) : 100 : 0;
       return { points, lose: points === 0 && (mode !== "question" || turn >= 10) };
