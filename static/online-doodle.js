@@ -348,7 +348,7 @@
         ${gartic ? `<p>${state.doodle.results.length > 1 ? `${state.doodle.results.length - 1} correct ${state.doodle.results.length === 2 ? "guess" : "guesses"}` : "No correct guess."}</p>` : ""}
         <ul class="answer-list result-list">${state.doodle.results.map(result => `<li class="answer-row"><div class="result-line">
           <strong>${escapeHtml(playerName(result.id))}</strong>${result.points ? `<span class="result-points">+${result.points} pts</span>` : ""}
-          ${result.lostLife ? '<span class="result-life">−1 life</span>' : ""}</div></li>`).join("")}</ul>
+          ${result.lostLife ? '<span class="result-life">−1 life</span>' : ""}${result.skipped ? '<span>Skipped</span>' : ""}</div></li>`).join("")}</ul>
         ${isHost() ? `<button class="primary" id="doodleNext" type="button">${state.last ? "View results" : "Next round"}</button>` : ""}`;
       loadReference();
       if (ids.length) {
@@ -373,7 +373,7 @@
 
     function render(nextState) {
       const ids = nextState.doodle.gallery || [];
-      const nextView = `${nextState.sequence}:${nextState.phase}:${ids.join(",")}`;
+      const nextView = `${nextState.sequence}:${nextState.phase}:${ids.join(",")}:${nextState.doodle.participants.includes(nextState.me)}`;
       if (view !== nextView) {
         const remainingOrder = view?.startsWith(`${nextState.sequence}:ranking:`) ? order.filter(id => ids.includes(id)) : [];
         reset();
@@ -387,6 +387,17 @@
         if (state.phase === "ranking") showRanking(ids);
         if (state.phase === "reveal") showReveal();
       } else state = nextState;
+
+      let skip = panel.querySelector(".doodle-skip");
+      if (state.doodle.canSkip && !skip) {
+        skip = document.createElement("button");
+        skip.type = "button";
+        skip.className = "ghost doodle-skip";
+        skip.textContent = "Skip round";
+        skip.addEventListener("click", () => send("skip"));
+        panel.append(skip);
+      }
+      if (skip) skip.classList.toggle("hide", !state.doodle.canSkip);
 
       const ready = state.doodle.ready.includes(state.me);
       const waiting = waitingText(state.players, state.doodle.waitingFor.filter(id => id !== state.me));
@@ -412,6 +423,7 @@
       } else {
         $("turnStatus").textContent = { reveal: "Round complete", picking: "Choosing a Pokémon", countdown: "Preview starts in", preview: "Drawing starts in" }[state.phase];
       }
+      if (state.doodle.skipped && state.phase !== "reveal") $("turnStatus").textContent = "Round skipped";
     }
 
     function drawLive(message) {

@@ -264,7 +264,7 @@
       gap: 14px;
     }
 
-    #marathonSetup {
+    #marathonSetup, #marathonModifiers {
       min-width: 0;
       margin: 18px 0 0;
       padding: 12px;
@@ -273,6 +273,12 @@
     }
 
     #marathonSetup legend { padding: 0 6px; font-weight: 700; }
+    #marathonModifiers legend { padding: 0 6px; font-weight: 700; }
+    #marathonModifiers label { display: flex; align-items: center; gap: 8px; }
+    #marathonModifiers input[type="checkbox"] { width: auto; min-height: 0; margin: 0; }
+    #marathonModifiers p { margin: .35rem 0 0; color: var(--muted); }
+    #marathonModifiers p + label, #spamMinutesField { margin-top: 12px; }
+    #spamMinutesField { max-width: 180px; }
     #marathonSetup p { margin: 0 0 12px; }
     .marathon-tools { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
     #marathonWeights { grid-template-columns: repeat(auto-fit, minmax(min(100%, 235px), 1fr)); gap: 8px; }
@@ -469,6 +475,7 @@
     }
 
     .statbox strong { font-size: 1.28rem; }
+    .statbox .survival-time { margin-inline-start: .45rem; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 
     .statbox.eliminated {
       background: var(--danger-bg);
@@ -1247,11 +1254,11 @@
       </div>
       <form class="card" id="gameSetup">
         <div class="row setup-fields">
-          <div class="field">
+          <div class="field" id="startingLivesField">
             <label for="startingLives">Lives per player</label>
             <input id="startingLives" type="number" inputmode="numeric" min="0" max="9007199254740991" step="1" value="3" required>
           </div>
-          <div class="field">
+          <div class="field" id="roundLimitField">
             <label for="roundLimit">Number of rounds</label>
             <input id="roundLimit" type="number" inputmode="numeric" min="0" max="9007199254740991" step="1" value="0" required>
           </div>
@@ -1269,6 +1276,17 @@
           </div>
           <div class="grid" id="marathonWeights"></div>
           <p id="marathonError" role="status"></p>
+        </fieldset>
+        <fieldset class="hide" id="marathonModifiers" disabled>
+          <legend>Special modifiers</legend>
+          <label><input type="checkbox" value="hyper-demon"> Hyper Demon</label>
+          <p>Start with 500 points. The drain starts at 4 points per second, rises by 0.1 every 6 seconds, and rises by another 0.2 for each skip or zero-point answer.</p>
+          <label><input type="checkbox" value="spam"> Spam Mode</label>
+          <p>Answer as many questions as you can before time runs out. Skip or guess wrong without losing points.</p>
+          <div class="field hide" id="spamMinutesField">
+            <label for="spamMinutes">Match length (minutes)</label>
+            <input id="spamMinutes" type="number" inputmode="decimal" min="0.01" max="1440" step="any" value="2" disabled required>
+          </div>
         </fieldset>
         <button class="primary" type="submit" style="margin-top:14px">Start game</button>
       </form>
@@ -1368,6 +1386,10 @@
         <strong class="hide" id="roundTimer" aria-label="Time remaining"></strong>
       </div>
       <div class="hud" id="hud"></div>
+      <div class="field hide" id="spectatorControls">
+        <label for="spectatorPlayer">Spectate a player</label>
+        <select id="spectatorPlayer"></select>
+      </div>
       <div class="game-layout" id="quizLayout">
         <div class="card prompt" id="prompt"></div>
         <div class="card answer-panel">
@@ -1409,6 +1431,7 @@
           <div class="feedback hide" id="feedback" aria-live="polite"></div>
           <div class="turn-actions">
             <button class="primary" id="submitAnswer">Submit guess</button>
+            <button class="ghost hide" id="skipRound">Skip round</button>
             <button id="nextRound" class="primary hide">Next round</button>
           </div>
           <button class="ghost danger" id="quitGame">Quit game</button>
@@ -2822,9 +2845,9 @@
 [10326,678,"meowstic-female-mega",0,6,["psychic"],"meowstic"]
 ]
   </script>
-  <script src="./static/online-score.js?v=5"></script>
+  <script src="./static/online-score.js?v=7"></script>
   <script>
-    const { shinyPoints, questionScore, scoreOnlineGuess } = window.PokedexScoring;
+    const { shinyPoints, questionScore, scoreOnlineGuess, hyperDemon } = window.PokedexScoring;
     const API = "https://pokeapi.co/api/v2";
     const SPRITE_ROOT = "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/";
     const CACHE_KEY = "pokedex-guesser-cache-v5";
@@ -3518,7 +3541,7 @@
       modeSelectionScreen = $("submodesScreen").classList.contains("active") ? "submodesScreen" : "modesScreen";
       if (window.OnlineGame?.active()) return window.OnlineGame.mode(kind, selectedStats);
       selectedMode = kind;
-      showMarathonSetup(kind, false);
+      showMarathonSetup(kind, false, undefined, Number($("playerMode").value));
       screen("setupScreen");
     }
 
@@ -3527,10 +3550,35 @@
 
     let marathonPlayerCount = 1;
 
-    function showMarathonSetup(kind, online, saved, players = 1) {
+    function readMarathonModifiers() {
+      const field = $("marathonModifiers");
+      return field.disabled ? [] : [...field.querySelectorAll("input:checked")].map(input => input.value);
+    }
+
+    function updateMarathonModifiers() {
+      const modifiers = readMarathonModifiers();
+      const spam = modifiers.includes("spam");
+      const hideTurnTime = spam || !window.OnlineGame?.active();
+      for (const id of ["startingLives", "roundLimit"]) {
+        $(`${id}Field`).classList.toggle("hide", modifiers.length > 0);
+        $(id).disabled = modifiers.length > 0;
+      }
+      $("spamMinutesField").classList.toggle("hide", !spam);
+      $("spamMinutes").disabled = !spam;
+      $("turnTimeField").classList.toggle("hide", hideTurnTime);
+      $("turnSeconds").disabled = hideTurnTime;
+    }
+
+    function showMarathonSetup(kind, online, saved, players = 1, modifiers = [], spamMinutes) {
       const field = $("marathonSetup");
       field.classList.toggle("hide", kind !== "marathon");
       field.disabled = kind !== "marathon";
+      const modifierField = $("marathonModifiers");
+      modifierField.disabled = field.disabled || (!online && players !== 1);
+      modifierField.classList.toggle("hide", modifierField.disabled);
+      for (const input of modifierField.querySelectorAll('input[type="checkbox"]')) input.checked = modifiers.includes(input.value);
+      if (spamMinutes !== undefined) $("spamMinutes").value = spamMinutes;
+      updateMarathonModifiers();
       if (kind !== "marathon") return;
       const { marathonModes, marathonWeight, maxMarathonFrequency, doodleModes } = window.PokedexRooms;
       const choices = Object.entries(marathonModes).filter(([mode]) => online || !doodleModes.has(mode));
@@ -3559,15 +3607,18 @@
 
     function updateMarathonOdds(players = marathonPlayerCount) {
       marathonPlayerCount = players;
-      const { marathonModes, marathonOptions, maxMarathonFrequency } = window.PokedexRooms;
+      const { marathonModes, marathonOptions, maxMarathonFrequency, doodleModes } = window.PokedexRooms;
+      const [modifier] = readMarathonModifiers();
       const rows = marathonRows();
-      const available = new Set(marathonOptions(marathonModes, players).map(([mode]) => mode));
+      const available = new Set(marathonOptions(marathonModes, modifier ? 1 : players).map(([mode]) => mode));
       const total = rows.reduce((sum, row) => available.has(row.dataset.modeFrequency) ? sum + Number(row.dataset.frequency) : sum, 0);
       for (const row of rows) {
         const mode = row.dataset.modeFrequency;
         const frequency = Number(row.dataset.frequency);
         const enabled = available.has(mode);
-        row.querySelector("small").textContent = !enabled ? "Needs 3 players" : frequency ? `${Math.round(100 * frequency / total)}% chance` : "Off";
+        row.querySelector("small").textContent = !enabled
+          ? modifier && doodleModes.has(mode) ? `Unavailable in ${modifier === "spam" ? "Spam Mode" : "Hyper Demon"}` : "Needs 3 players"
+          : frequency ? `${Math.round(100 * frequency / total)}% chance` : "Off";
         const output = row.querySelector("output");
         if (output.value !== String(frequency)) output.value = frequency;
         for (const button of row.querySelectorAll("button")) {
@@ -3584,7 +3635,8 @@
     function readMarathonWeights() {
       const rows = marathonRows();
       const weights = Object.fromEntries(rows.map(row => [row.dataset.modeFrequency, Number(row.dataset.frequency)]));
-      if (window.PokedexRooms.marathonOptions(weights, marathonPlayerCount).length) return weights;
+      const players = readMarathonModifiers().length ? 1 : marathonPlayerCount;
+      if (window.PokedexRooms.marathonOptions(weights, players).length) return weights;
       $("marathonWeights").querySelector('button[aria-disabled="false"]')?.focus();
     }
 
@@ -3596,10 +3648,13 @@
         return;
       }
       const players = Number($("playerMode").value);
+      const modifiers = selectedMode === "marathon" && players === 1 ? readMarathonModifiers() : [];
+      const survival = modifiers.includes("hyper-demon");
+      const spamDuration = modifiers.includes("spam") ? Math.round($("spamMinutes").valueAsNumber * 60_000) : undefined;
       const startingLives = $("startingLives").valueAsNumber;
-      const lives = startingLives === 0 ? Infinity : startingLives;
+      const lives = survival ? 1 : spamDuration || startingLives === 0 ? Infinity : startingLives;
       const rounds = $("roundLimit").valueAsNumber;
-      const roundLimit = rounds === 0 ? Infinity : rounds;
+      const roundLimit = modifiers.length || rounds === 0 ? Infinity : rounds;
       const kind = selectedMode;
       const marathonWeights = kind === "marathon" ? readMarathonWeights() : undefined;
       if (kind === "marathon" && !marathonWeights) return;
@@ -3611,10 +3666,12 @@
         flow,
         kind,
         marathonWeights,
+        spamDuration,
         roster,
         players: Array.from({ length: players }, (_, i) => ({
           name: $(`playerName${i + 1}`).value.trim() || `Player ${i + 1}`,
-          score: 0,
+          score: survival ? 500 : 0,
+          hyper: survival ? hyperDemon.create() : undefined,
           lives
         })),
         active: 0,
@@ -3630,6 +3687,8 @@
         ? "Search by Pokémon name"
         : "Search by Pokémon name or Pokédex number";
       screen("gameScreen");
+      clearInterval(localSurvivalTimer);
+      if (survival) localSurvivalTimer = setInterval(tickLocalSurvival, 150);
       newRound();
     }
 
@@ -3651,9 +3710,11 @@
       session.stat = game.kind === "specific" ? rand(selectedStats) : null;
       game.awaitingNext = true;
       game.roundResults = [];
+      game.roundRevealed = false;
       game.active = game.kind === "question" ? randomAlivePlayer() : firstAlivePlayer();
       $("submitAnswer").disabled = true;
       $("submitAnswer").classList.add("hide");
+      $("skipRound").classList.add("hide");
       $("nextRound").classList.add("hide");
       $("classicAnswer").classList.add("hide");
       $("shinyAnswer").classList.add("hide");
@@ -3703,6 +3764,10 @@
     }
 
     function preparePlayerTurn() {
+      const now = Date.now();
+      if (checkSpamDeadline()) return;
+      if (game.spamDuration && game.spamDeadline === undefined) startSpamClock();
+      for (const player of game.players) if (player.hyper) hyperDemon.start(player.hyper, now);
       game.awaitingNext = false;
       selectedPokemon = null;
       $("feedback").textContent = "";
@@ -3710,6 +3775,7 @@
       $("nextRound").classList.add("hide");
       $("submitAnswer").disabled = false;
       $("submitAnswer").classList.remove("hide");
+      $("skipRound").classList.toggle("hide", !game.spamDuration && !game.players[game.active].hyper);
       $("submitAnswer").textContent = "Submit guess";
       $("turnStatus").textContent = `${game.players[game.active].name}’s turn`;
       $("pokemonSearch").value = "";
@@ -3727,14 +3793,92 @@
         const locked = (!game.awaitingNext || nextPlayer !== undefined) && game.roundResults.some(result => result.playerIndex === index);
         const style = eliminated ? "eliminated" : active ? "active-turn" : next ? "next-turn" : "";
         const status = eliminated ? "Eliminated" : active ? "Playing" : next ? "Up next" : locked ? "Guess locked" : "";
-        const lives = Number.isFinite(player.lives) ? `${player.lives} ${player.lives === 1 ? "life" : "lives"}` : "";
+        const lives = !player.hyper && Number.isFinite(player.lives) ? `${player.lives} ${player.lives === 1 ? "life" : "lives"}` : "";
         const playerState = [lives, status].filter(Boolean).join(" · ");
         return `<div class="statbox ${style}">
           <span>${window.OnlineGame?.avatarMarkup(player) || ""}${escapeHtml(player.name)}</span>
-          <strong>${player.score} pts</strong>
+          <strong${player.hyper ? ` data-survival-points="${index}"` : ""}>${player.score} pts</strong>
+          ${player.hyper ? `<small class="survival-time" data-survival-time="${index}" role="timer" aria-label="Time elapsed">0:00</small>` : ""}
+          ${player.hyper && !eliminated ? `<p class="player-state" data-survival-rate="${index}"></p>` : ""}
           ${playerState ? `<p class="player-state">${playerState}</p>` : ""}
         </div>`;
       }).join("");
+      updateSurvivalHud();
+    }
+
+    function updateSurvivalHud(now = Date.now() - (game?.hyperClockOffset ?? 0)) {
+      if (!game?.players.some(player => player.hyper)) return;
+      for (const element of $("hud").querySelectorAll("[data-survival-points], [data-survival-rate], [data-survival-time]")) {
+        const { survivalPoints, survivalRate, survivalTime } = element.dataset;
+        const state = game.players[survivalPoints ?? survivalRate ?? survivalTime].hyper;
+        if (survivalTime !== undefined) {
+          const end = state.endedAt ?? now;
+          element.textContent = formatSurvivalTime(end - (state.startedAt ?? end));
+        } else {
+          element.textContent = survivalPoints !== undefined ? `${Math.ceil(hyperDemon.balance(state, now))} pts` : `−${hyperDemon.rate(state, now).toFixed(1)} pts/s`;
+        }
+      }
+    }
+
+    function formatSurvivalTime(milliseconds) {
+      const seconds = Math.floor(Math.max(0, milliseconds) / 1000);
+      return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+    }
+
+    function survivalSummary(player) {
+      const time = formatSurvivalTime(hyperDemon.finishRank(player));
+      return `Time survived ${time} · ${player.hyper.rounds} ${player.hyper.rounds === 1 ? "round" : "rounds"} survived`;
+    }
+
+    let localSpamDisplay, localSpamExpiry;
+    function stopSpamClock() {
+      clearInterval(localSpamDisplay);
+      clearTimeout(localSpamExpiry);
+    }
+
+    function checkSpamDeadline() {
+      if (game?.spamDeadline === undefined || performance.now() < game.spamDeadline) return false;
+      endGame();
+      return true;
+    }
+
+    function startSpamClock() {
+      game.spamDeadline = performance.now() + game.spamDuration;
+      const timer = $("roundTimer");
+      timer.setAttribute("aria-label", "Spam Mode time remaining");
+      const draw = () => {
+        if (game?.spamDeadline === undefined || checkSpamDeadline()) return;
+        const seconds = Math.ceil((game.spamDeadline - performance.now()) / 1000);
+        timer.textContent = formatSurvivalTime(seconds * 1000);
+      };
+      draw();
+      timer.classList.remove("hide");
+      localSpamDisplay = setInterval(draw, 150);
+      localSpamExpiry = setTimeout(draw, game.spamDuration);
+    }
+
+    let localSurvivalTimer;
+    function tickLocalSurvival() {
+      if (!game?.players.some(player => player.hyper) || window.OnlineGame?.active()) {
+        clearInterval(localSurvivalTimer);
+        return;
+      }
+      const now = Date.now();
+      const eliminated = game.players.filter(player => hyperDemon.settle(player, now));
+      if (!activePlayers().length) return endGame();
+      if (eliminated.length) {
+        showEliminations(eliminated.map(player => player.name));
+        if (!game.awaitingNext && game.players[game.active].lives === 0) {
+          const next = nextUnguessedPlayer();
+          if (next === undefined) return finishOfflineRound();
+          game.active = next;
+          return preparePlayerTurn();
+        }
+        if (game.awaitingNext && !$("nextRound").classList.contains("hide") && !game.roundRevealed && nextUnguessedPlayer() === undefined) {
+          return finishOfflineRound();
+        }
+        renderHud();
+      } else updateSurvivalHud(now);
     }
 
     function activePlayers() {
@@ -4193,7 +4337,8 @@
     }
 
     function roundHeading() {
-      return `Round ${game.round}${Number.isFinite(game.roundLimit) ? ` of ${game.roundLimit}` : ""}`;
+      const round = `Round ${game.round}${Number.isFinite(game.roundLimit) ? ` of ${game.roundLimit}` : ""}`;
+      return game.spamDuration ? `Spam Mode · ${round}` : round;
     }
 
     function renderPrompt() {
@@ -4328,21 +4473,50 @@
     function submitAnswer() {
       if (window.OnlineGame?.active()) return window.OnlineGame.submit();
       if (!game || game.awaitingNext) return;
+      if (!canSubmitLocalRound()) return;
       if (game.kind === "question") {
         submitQuestionMode();
         return;
       }
       const result = game.kind === "shiny" ? submitShiny() : game.flow === "classic" ? submitClassic() : submitName();
       if (!result) return;
+      lockOfflineResult(result);
+    }
+
+    function canSubmitLocalRound() {
+      if (checkSpamDeadline()) return false;
+      const session = game;
+      const index = session.active;
+      if (session.players[index].hyper) tickLocalSurvival();
+      return game === session && game.active === index && !game.awaitingNext;
+    }
+
+    function skipRound() {
+      if (window.OnlineGame?.active()) return window.OnlineGame.skip();
+      if (!game || game.awaitingNext || (!game.spamDuration && !game.players[game.active].hyper) || !canSubmitLocalRound()) return;
+      lockOfflineResult({ points: 0, skipped: true, message: "Skipped this round." });
+    }
+
+    function lockOfflineResult(result) {
       result.playerIndex = game.active;
       game.roundResults.push(result);
+      const player = game.players[game.active];
+      if (player.hyper) {
+        if (!result.skipped) player.hyper.rounds += 1;
+        hyperDemon.adjust(player, Date.now(), result.points, result.points === 0);
+      }
       const nextPlayer = nextUnguessedPlayer();
       if (nextPlayer !== undefined) {
-        $("feedback").innerHTML = `<strong>Guess locked</strong><p class="result-message">${escapeHtml(game.players[nextPlayer].name)} will get the same clue.</p>`;
+        $("feedback").innerHTML = `<strong>${result.skipped ? "Round skipped" : "Guess locked"}</strong><p class="result-message">${escapeHtml(game.players[nextPlayer].name)} will get the same clue.</p>`;
         finishTurn(nextPlayer);
         return;
       }
-      showEliminations(game.roundResults.map(applyResult));
+      finishOfflineRound();
+    }
+
+    function finishOfflineRound() {
+      game.roundRevealed = true;
+      showEliminations(game.roundResults.filter(result => !game.players[result.playerIndex].hyper).map(applyResult));
       renderRoundResults(game.roundResults);
       finishTurn();
     }
@@ -4350,7 +4524,7 @@
     function finishTurn(nextPlayer) {
       const nextName = game.players[nextPlayer]?.name;
       game.awaitingNext = true;
-      for (const id of ["classicAnswer", "shinyAnswer", "questionAnswer", "nameAnswer", "submitAnswer"]) {
+      for (const id of ["classicAnswer", "shinyAnswer", "questionAnswer", "nameAnswer", "submitAnswer", "skipRound"]) {
         $(id).classList.add("hide");
       }
       $("suggestions").classList.remove("active");
@@ -4667,7 +4841,7 @@
     function renderRoundResults(results) {
       const rows = results.map(result => {
         const player = game.players[result.playerIndex];
-        const life = result.lose && Number.isFinite(player.lives)
+        const life = !player.hyper && result.lose && Number.isFinite(player.lives)
           ? `<span class="result-life">−1 life${player.lives === 0 ? " · Eliminated" : ""}</span>`
           : "";
         return `<li class="answer-row">
@@ -4701,6 +4875,7 @@
 
     function nextTurn() {
       if (window.OnlineGame?.active()) return window.OnlineGame.next();
+      if (checkSpamDeadline()) return;
       if (!game?.awaitingNext || $("nextRound").classList.contains("hide")) return;
       if (game.retryRound) {
         game.round -= 1;
@@ -4727,24 +4902,29 @@
     }
 
     function endGame({ quit = false } = {}) {
+      clearInterval(localSurvivalTimer);
+      stopSpamClock();
+      const now = Date.now();
+      game.players.forEach(player => hyperDemon.finish(player, now));
       if (game.canSaveBest) saveBest(bestKey(), game.players[0].score);
-      const topScore = Math.max(...game.players.map(player => player.score));
       const multiplayer = game.players.length > 1;
-      const results = game.players.map(player => ({ ...player, winner: multiplayer && player.score === topScore }));
+      const best = game.players.slice().sort(hyperDemon.compareResults)[0];
+      const results = game.players.map(player => ({ ...player, winner: multiplayer && hyperDemon.compareResults(player, best) === 0 }));
       if (multiplayer && quit) unfinishedResult = results;
       if (multiplayer && !quit) recordMultiplayerResult(results);
       const tied = results.filter(player => player.winner).length > 1;
       $("finalScores").innerHTML = results
         .slice()
-        .sort((a, b) => b.score - a.score)
+        .sort(hyperDemon.compareResults)
         .map(player => {
           const label = player.winner ? (tied ? "Joint winner" : "Winner") : "";
-          const lives = Number.isFinite(player.lives)
+          const lives = !player.hyper && Number.isFinite(player.lives)
             ? player.lives === 0 ? "Eliminated" : `${player.lives} ${player.lives === 1 ? "life" : "lives"} left`
             : "";
           const playerState = [label, lives].filter(Boolean).join(" · ");
           return `<div class="answer-row">
             <div class="result-line"><strong>${escapeHtml(player.name)}</strong><span class="result-points">${player.score} pts</span></div>
+            ${player.hyper ? `<p class="result-message">${survivalSummary(player)}</p>` : ""}
             ${playerState ? `<p class="result-message">${playerState}</p>` : ""}
           </div>`;
         })
@@ -4914,6 +5094,7 @@
       if (window.OnlineGame?.active()) return window.OnlineGame.leaveGame();
       if (game && !confirmQuit()) return;
       if (game?.players.length > 1) return endGame({ quit: true });
+      stopSpamClock();
       game = null;
       clearEliminationNotice();
       screen("menuScreen");
@@ -4966,6 +5147,17 @@
     });
     $("cancelStats").addEventListener("click", () => $("statDialog").close());
     $("submitAnswer").addEventListener("click", submitAnswer);
+    $("skipRound").addEventListener("click", skipRound);
+    $("marathonModifiers").addEventListener("change", event => {
+      if (event.target.type !== "checkbox") return;
+      if (event.target.checked) {
+        for (const input of event.currentTarget.querySelectorAll('input[type="checkbox"]:checked')) {
+          if (input !== event.target) input.checked = false;
+        }
+      }
+      updateMarathonModifiers();
+      updateMarathonOdds();
+    });
     $("shinyGuess").addEventListener("input", syncShinyHexInput);
     $("shinyHue").addEventListener("input", updateShinyPicker);
     $("shinyPlane").addEventListener("pointerdown", event => {
@@ -5040,9 +5232,9 @@
   <div class="emote-stream" id="emoteStream" aria-live="polite"></div>
   <details class="room-emotes hide" id="roomEmotes"><summary>Emotes</summary><div id="emoteOptions" class="emote-options"></div></details>
   <script src="./static/invite-qr.js"></script>
-  <script src="./static/online-room.js?v=23"></script>
+  <script src="./static/online-room.js?v=27"></script>
   <script src="./static/online-webrtc.js"></script>
-  <script src="./static/online-doodle.js?v=7"></script>
-  <script src="./static/online.js?v=25"></script>
+  <script src="./static/online-doodle.js?v=8"></script>
+  <script src="./static/online.js?v=29"></script>
 </body>
 </html>

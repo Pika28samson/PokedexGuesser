@@ -1,7 +1,7 @@
 (function (root) {
 "use strict";
 
-const { scoreOnlineGuess, validOnlineGuess } = typeof module === "object" && module.exports
+const { scoreOnlineGuess, validOnlineGuess, hyperDemon } = typeof module === "object" && module.exports
   ? require("./online-score.js") : root.PokedexScoring;
 const disconnectLimit = 90_000;
 const marathonModes = Object.freeze({ shadow: 3, best: 2, stats: 1, shiny: 3, measurements: 2,
@@ -70,7 +70,7 @@ function createRoom(name) {
 }
 
 function eligible(room, player) {
-  return !player.departed && player.lives !== 0 && room.round.participants.includes(player.id);
+  return !player.departed && player.lives !== 0 && room.round.participants.includes(player.id) && !room.round.skipped?.has(player.id);
 }
 
 function revealWhenReady(room) {
@@ -81,16 +81,21 @@ function revealWhenReady(room) {
     const guess = round.guesses.get(player.id);
     const turn = round.questions.finalTurn ?? round.questions.history.length + 1;
     const result = scoreOnlineGuess(room.mode, round.answer, guess, turn);
-    const lostLife = result.lose && player.lives > 0 && player.lives !== null;
-    player.score += result.points;
+    const lostLife = !player.hyper && result.lose && player.lives > 0 && player.lives !== null;
+    hyperDemon.adjust(player, Date.now(), result.points, result.points === 0);
     if (lostLife) player.lives -= 1;
     return { id: player.id, guess, points: result.points, lostLife };
   });
   for (const player of room.players.filter(player => round.timedOut.has(player.id) && !player.departed)) {
-    const lostLife = player.lives > 0 && player.lives !== null;
+    const lostLife = !player.hyper && player.lives > 0 && player.lives !== null;
+    if (player.hyper && player.lives !== 0) {
+      player.hyper.rounds += 1;
+      hyperDemon.adjust(player, Date.now(), 0, true);
+    }
     if (lostLife) player.lives -= 1;
     round.results.push({ id: player.id, points: 0, lostLife, timedOut: true });
   }
+  for (const id of round.skipped || []) round.results.push({ id, points: 0, skipped: true });
   delete round.deadline;
   room.phase = "reveal";
 }
@@ -117,7 +122,10 @@ function removePlayer(room, player) {
   } else {
     player.departed = true;
     player.lives = 0;
-    if (room.mode === "question" && room.phase === "guessing" && room.round.active === player.id) nextQuestionPlayer(room, player.id);
+    if (room.phase === "race") {
+      if (!racePlayers(room).length) finishGame(room);
+      else pruneRaceClues(room);
+    } else if (room.mode === "question" && room.phase === "guessing" && room.round.active === player.id) nextQuestionPlayer(room, player.id);
     else if (doodleModes.has(room.mode)) doodleProgress(room);
     else revealWhenReady(room);
   }
@@ -162,9 +170,11 @@ function snapshot(room, player) {
   const result = {
     phase: room.phase, code: room.code, revision: room.revision, host: room.host, me: player.id,
     mode: room.mode, matchMode: room.matchMode ?? room.mode, settings: room.settings, sequence: room.sequence, number: room.number,
-    players: room.players.map(({ id, name, avatar, score, wins, total, lives, departed }) =>
-      ({ id, name, avatar, score, wins, total, lives, departed }))
+    serverNow: room.settings?.modifiers?.includes("hyper-demon") ? Date.now() : undefined,
+    players: room.players.map(({ id, name, avatar, score, wins, total, lives, departed, hyper }) =>
+      ({ id, name, avatar, score, wins, total, lives, departed, hyper }))
   };
+  if (room.phase === "race") return raceSnapshot(room, player, result);
   if (round?.doodle && doodlePhases.includes(room.phase)) {
     result.doodle = doodleSnapshot(room, player);
     if (room.phase === "reveal") result.last = lastRound(room);
@@ -172,7 +182,7 @@ function snapshot(room, player) {
   }
   if (round && ["guessing", "reveal"].includes(room.phase)) {
     result.clue = round.clue;
-    result.answered = [...round.guesses.keys(), ...round.timedOut];
+    result.answered = [...round.guesses.keys(), ...round.timedOut, ...(round.skipped || [])];
     result.waitingFor = room.players.filter(member => eligible(room, member) && !result.answered.includes(member.id)).map(member => member.id);
     result.secondsLeft = secondsLeft(round);
     if (room.mode === "question") {
@@ -210,33 +220,7 @@ function openRound(room, body) {
   requirePhase(room, "preparing");
   if (body.sequence !== room.sequence) problem(409, "This question is no longer current.");
   if (doodleModes.has(room.mode)) return openDoodle(room, body);
-  if (!body.clue || typeof body.clue !== "object" || !integer(body.answer?.id) || !integer(body.answer?.speciesId)) {
-    problem(400, "Could not prepare this clue.");
-  }
-  const answer = { id: body.answer.id, speciesId: body.answer.speciesId };
-  if (typeof body.answer.sprite === "string" && body.answer.sprite.length < 512) answer.sprite = body.answer.sprite;
-  if (room.mode === "all") {
-    const stats = body.answer.stats;
-    if (!Array.isArray(stats) || stats.length !== 6 || !stats.every(integer)) problem(400, "Could not prepare the stats answer.");
-    answer.stats = stats;
-  }
-  if (["best", "total", "specific", "height", "weight"].includes(room.mode)) {
-    const target = body.answer.target;
-    if (!target || ![target.value, target.tolerance].every(Number.isFinite) || target.tolerance <= 0) {
-      problem(400, "Invalid numeric clue.");
-    }
-    answer.target = { value: target.value, tolerance: target.tolerance };
-  }
-  if (room.mode === "shiny") {
-    const { colour, shiny, marker } = body.answer;
-    if (typeof colour !== "string" || !/^#[0-9a-f]{6}$/i.test(colour)) problem(400, "Invalid shiny clue.");
-    answer.colour = colour;
-    if (typeof shiny === "string" && shiny.length < 512) answer.shiny = shiny;
-    if ([marker?.x, marker?.y, marker?.aspect].every(Number.isFinite)) {
-      answer.marker = { x: marker.x, y: marker.y, aspect: marker.aspect };
-      if (answer.id === 10190 && marker.flip === true) answer.marker.flip = true;
-    }
-  }
+  const answer = readAnswer(room.mode, body);
   const questions = new Map();
   if (room.mode === "question") {
     for (const id of ["type", "region", "evolution", "letter", "color", "size", "ability"]) {
@@ -254,11 +238,43 @@ function openRound(room, body) {
     participants: room.players.filter(player => !player.departed && player.lives !== 0).map(player => player.id)
   };
   room.phase = "guessing";
+  startHyperDemon(room);
   if (room.mode === "question" && room.round.participants.length) {
     const order = room.round.participants;
     nextQuestionPlayer(room, order[(room.number - 2 + order.length) % order.length]);
   } else if (room.round.participants.length) startClock(room);
   else revealWhenReady(room);
+}
+
+function readAnswer(mode, body) {
+  if (!body.clue || typeof body.clue !== "object" || !integer(body.answer?.id) || !integer(body.answer?.speciesId)) {
+    problem(400, "Could not prepare this clue.");
+  }
+  const answer = { id: body.answer.id, speciesId: body.answer.speciesId };
+  if (typeof body.answer.sprite === "string" && body.answer.sprite.length < 512) answer.sprite = body.answer.sprite;
+  if (mode === "all") {
+    const stats = body.answer.stats;
+    if (!Array.isArray(stats) || stats.length !== 6 || !stats.every(integer)) problem(400, "Could not prepare the stats answer.");
+    answer.stats = stats;
+  }
+  if (["best", "total", "specific", "height", "weight"].includes(mode)) {
+    const target = body.answer.target;
+    if (!target || ![target.value, target.tolerance].every(Number.isFinite) || target.tolerance <= 0) {
+      problem(400, "Invalid numeric clue.");
+    }
+    answer.target = { value: target.value, tolerance: target.tolerance };
+  }
+  if (mode === "shiny") {
+    const { colour, shiny, marker } = body.answer;
+    if (typeof colour !== "string" || !/^#[0-9a-f]{6}$/i.test(colour)) problem(400, "Invalid shiny clue.");
+    answer.colour = colour;
+    if (typeof shiny === "string" && shiny.length < 512) answer.shiny = shiny;
+    if ([marker?.x, marker?.y, marker?.aspect].every(Number.isFinite)) {
+      answer.marker = { x: marker.x, y: marker.y, aspect: marker.aspect };
+      if (answer.id === 10190 && marker.flip === true) answer.marker.flip = true;
+    }
+  }
+  return answer;
 }
 
 const maxStrokes = 2400;
@@ -286,6 +302,7 @@ function openDoodle(room, body) {
     room.round.finalAttempts = new Set();
   }
   room.phase = gartic ? "picking" : "countdown";
+  startHyperDemon(room);
   startClock(room, gartic ? Math.min(15, room.settings.turnSeconds) : 3);
 }
 
@@ -316,7 +333,9 @@ function doodleSnapshot(room, player) {
     if (ownIndex !== -1) gallery.push(gallery.splice(ownIndex, 1)[0]);
   }
   return {
-    drawer: round.drawer, participants: round.participants, secondsLeft: secondsLeft(round),
+    drawer: round.drawer, participants: room.settings.modifiers?.includes("hyper-demon")
+      ? doodleMembers(room).map(member => member.id) : round.participants, secondsLeft: secondsLeft(round),
+    skipped: round.skipped?.has(player.id), canSkip: canSkipRound(room, player),
     options: isDrawer && room.phase === "picking" ? round.options : undefined,
     prompt: (!gartic && room.phase !== "countdown") || isDrawer || reveal ? round.prompt : undefined,
     ready: [...round.ready], voted: [...round.ballots.keys()],
@@ -367,11 +386,13 @@ function rankDoodles(room) {
     const total = totals.get(player.id);
     const last = hasVotes && total === tally.at(-1);
     const points = hasVotes && !last ? placementPoints[tally.indexOf(total)] : 0;
-    const lostLife = last && player.lives !== null;
+    const lostLife = last && !player.hyper && player.lives !== null;
     if (lostLife) player.lives -= 1;
-    player.score += points;
+    hyperDemon.adjust(player, Date.now(), points, points === 0);
+    if (player.hyper) player.hyper.rounds += 1;
     return { id: player.id, points, lostLife };
   });
+  for (const id of round.skipped || []) round.results.push({ id, points: 0, skipped: true });
   delete round.deadline;
   room.phase = "reveal";
 }
@@ -380,11 +401,13 @@ function awardGartic(room, guesser, deduction) {
   const round = room.round;
   if (!round.results.length) {
     const drawer = room.players.find(player => player.id === round.drawer);
-    drawer.score += round.basePoints;
-    round.results.push({ id: drawer.id, points: round.basePoints });
+    if (!drawer.hyper || eligible(room, drawer)) {
+      hyperDemon.adjust(drawer, Date.now(), round.basePoints);
+      round.results.push({ id: drawer.id, points: round.basePoints });
+    }
   }
   const points = Math.max(garticMinimumPoints, Math.round(round.basePoints * (100 - deduction) / 100));
-  guesser.score += points;
+  hyperDemon.adjust(guesser, Date.now(), points);
   round.results.push({ id: guesser.id, points, deduction });
 }
 
@@ -396,6 +419,14 @@ function startGarticFinalGuess(room) {
 
 function finishGartic(room) {
   const round = room.round;
+  for (const player of room.players) {
+    if (!player.hyper || player.departed || !round.participants.includes(player.id) || round.skipped?.has(player.id)) continue;
+    const scored = round.results.some(result => result.id === player.id);
+    if (player.lives === 0 && !scored) continue;
+    player.hyper.rounds += 1;
+    if (!scored && !round.attempts.get(player.id)) hyperDemon.adjust(player, Date.now(), 0, true);
+  }
+  for (const id of round.skipped || []) round.results.push({ id, points: 0, skipped: true });
   round.prompt ??= round.options[0];
   delete round.deadline;
   room.phase = "reveal";
@@ -405,20 +436,21 @@ function doodleProgress(room, expired = false) {
   const round = room.round;
   if (!round?.doodle || !doodlePhases.includes(room.phase) || room.phase === "reveal") return;
   const members = doodleMembers(room);
+  const minimum = room.settings.modifiers?.includes("hyper-demon") ? 2 : 3;
   if (room.mode === "gartic") {
     const drawerPresent = members.some(player => player.id === round.drawer);
     if (room.phase === "final-guess") {
       if (expired || members.every(player => player.id === round.drawer || round.finalAttempts.has(player.id) ||
         round.results.some(result => result.id === player.id))) finishGartic(room);
-    } else if (!drawerPresent || members.length < 3 || expired) {
+    } else if (!drawerPresent || members.length < minimum || expired) {
       if (room.phase === "drawing") startGarticFinalGuess(room);
-      else if (!drawerPresent || members.length < 3) finishGartic(room);
+      else if (!drawerPresent || members.length < minimum) finishGartic(room);
       else if (room.phase === "picking") pickDoodle(room, 0);
       else advanceDoodlePreview(room);
     }
-  } else if (["countdown", "preview"].includes(room.phase) && expired && members.length >= 3) {
+  } else if (["countdown", "preview"].includes(room.phase) && expired && members.length >= minimum) {
     advanceDoodlePreview(room);
-  } else if ((room.phase !== "ranking" && members.length < 3) ||
+  } else if ((room.phase !== "ranking" && members.length < minimum) ||
       (room.phase === "drawing" && (expired || members.every(player => round.ready.has(player.id))))) {
     const shuffled = members.map(player => player.id);
     for (let i = shuffled.length - 1; i > 0; i--) {
@@ -426,12 +458,12 @@ function doodleProgress(room, expired = false) {
       [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
     }
     round.gallery = new Map(shuffled.map(id => [randomHex(8), id]));
-    if (members.length < 3) rankDoodles(room);
+    if (members.length < minimum) rankDoodles(room);
     else {
       room.phase = "ranking";
       startClock(room);
     }
-  } else if (room.phase === "ranking" && (expired || members.length < 3 || members.every(player => round.ballots.has(player.id)))) {
+  } else if (room.phase === "ranking" && (expired || members.length < minimum || members.every(player => round.ballots.has(player.id)))) {
     rankDoodles(room);
   }
 }
@@ -499,7 +531,8 @@ function doodleAction(room, player, body) {
           startGarticFinalGuess(room);
         }
       }
-      if (final || correct) {
+      if (!correct && player.hyper) hyperDemon.adjust(player, Date.now(), 0, true);
+      if (final || correct || player.hyper) {
         doodleProgress(room);
         touch(room);
       }
@@ -510,9 +543,174 @@ function doodleAction(room, player, body) {
   return true;
 }
 
-function tick(room, now = Date.now()) {
+function startHyperDemon(room) {
+  const now = Date.now();
+  for (const player of room.players) {
+    if (player.hyper && !player.departed) hyperDemon.start(player.hyper, now);
+  }
+}
+
+function racePlayers(room) {
+  return room.players.filter(player => !player.departed && player.lives !== 0);
+}
+
+function raceClueRequest(room) {
+  const { first, clues, mode } = room.race;
+  const index = first + clues.length;
+  // Keep one question ready ahead of the leader, with the same deck for every player.
+  return racePlayers(room).some(player => player.run.index + 1 >= index) ? { index, mode } : undefined;
+}
+
+function pruneRaceClues(room) {
+  const race = room.race;
+  const first = Math.min(...racePlayers(room).map(player => player.run.index));
+  if (!Number.isFinite(first)) return;
+  race.clues.splice(0, first - race.first);
+  race.first = first;
+}
+
+function raceSequence(room, player) {
+  return `${room.sequence}:${player.id}:${player.run.index}`;
+}
+
+function raceSnapshot(room, viewer, state) {
+  const spectating = viewer.lives === 0;
+  const survivors = racePlayers(room);
+  const player = spectating ? survivors.find(candidate => candidate.id === viewer.run?.watching) ?? survivors[0] : viewer;
+  const run = player.run;
+  const question = room.race.clues[run.index - room.race.first];
+  return {
+    ...state,
+    phase: run.phase,
+    mode: question?.mode ?? room.race.mode,
+    number: run.index + 1,
+    sequence: raceSequence(room, player),
+    clue: question?.clue,
+    answer: run.phase === "reveal" ? question.answer : undefined,
+    results: run.phase === "reveal" ? [run.result] : undefined,
+    answered: run.phase === "reveal" ? [player.id] : [],
+    waitingFor: [],
+    secondsLeft: run.phase === "guessing" ? secondsLeft(run) : undefined,
+    race: {
+      id: room.sequence,
+      matchSecondsLeft: secondsLeft(room.race),
+      viewing: player.id,
+      spectating,
+      request: viewer.id === room.host ? raceClueRequest(room) : undefined
+    }
+  };
+}
+
+function openRaceQuestion(room, player, now) {
+  const run = player.run;
+  if (!room.race.clues[run.index - room.race.first]) return;
+  run.phase = "guessing";
+  run.deadline = room.race.duration === undefined && room.settings.turnSeconds > 0
+    ? now + room.settings.turnSeconds * 1000 : undefined;
+  if (player.hyper) hyperDemon.start(player.hyper, now);
+}
+
+function completeRaceQuestion(player, result, now) {
+  const { run } = player;
+  run.phase = "reveal";
+  run.deadline = undefined;
+  run.result = { id: player.id, ...result };
+  if (player.hyper && !result.skipped) player.hyper.rounds += 1;
+  hyperDemon.adjust(player, now, result.points, result.points === 0);
+}
+
+function raceAction(room, player, body) {
+  const now = Date.now();
+  const { run } = player;
+  if (body.action === "race-clue") {
+    const request = raceClueRequest(room);
+    if (!request || body.sequence !== room.sequence || body.index !== request.index) problem(409, "This clue is no longer needed.");
+    const answer = readAnswer(request.mode, body);
+    room.race.clues.push({ mode: request.mode, clue: body.clue, answer });
+    if (room.race.duration !== undefined) room.race.deadline ??= now + room.race.duration;
+    room.race.mode = pickMarathonMode(room.settings.marathonWeights, 1);
+    for (const runner of racePlayers(room)) {
+      if (runner.run.phase === "preparing") openRaceQuestion(room, runner, now);
+    }
+  } else if (body.action === "spectate") {
+    if (player.lives !== 0 || !racePlayers(room).some(candidate => candidate.id === body.playerId)) problem(409, "Choose a surviving player to watch.");
+    run.watching = body.playerId;
+  } else {
+    if (player.departed || player.lives === 0 || body.sequence !== raceSequence(room, player)) problem(409, "This question is no longer current.");
+    if (body.action === "next") {
+      if (run.phase !== "reveal") problem(409, "Finish the current question first.");
+      player.run = { index: run.index + 1, phase: "preparing" };
+      openRaceQuestion(room, player, now);
+      pruneRaceClues(room);
+    } else {
+      if (run.phase !== "guessing") problem(409, "This question is not open for guesses.");
+      if (body.action === "skip") completeRaceQuestion(player, { points: 0, skipped: true }, now);
+      else {
+        const { mode, answer } = room.race.clues[run.index - room.race.first];
+        if (!validOnlineGuess(mode, body.guess)) problem(400, "Enter a valid guess.");
+        const { points } = scoreOnlineGuess(mode, answer, body.guess);
+        completeRaceQuestion(player, { guess: body.guess, points }, now);
+      }
+    }
+  }
+  touch(room);
+}
+
+function tickRace(room, now) {
+  if (room.race.deadline !== undefined && now >= room.race.deadline) {
+    finishGame(room, room.race.deadline);
+    touch(room);
+    return true;
+  }
+  let changed = false;
+  let eliminated = false;
+  for (const player of racePlayers(room)) {
+    const { deadline } = player.run;
+    if (deadline !== undefined && now >= deadline && !hyperDemon.settle(player, deadline)) {
+      completeRaceQuestion(player, { points: 0, timedOut: true }, deadline);
+      changed = true;
+    }
+    if (player.lives === 0 || hyperDemon.settle(player, now)) eliminated = true;
+  }
+  if (eliminated) {
+    if (!racePlayers(room).length) finishGame(room, now);
+    else pruneRaceClues(room);
+  }
+  if (changed || eliminated) touch(room);
+  return changed || eliminated;
+}
+
+function nextDeadline(room) {
+  if (room.phase === "race") return Math.min(room.race.deadline ?? Infinity, ...racePlayers(room).flatMap(player =>
+    [player.run.deadline ?? Infinity, player.hyper ? hyperDemon.deadline(player.hyper) : Infinity]));
+  return Math.min(room.round?.deadline ?? Infinity, ...room.players
+    .filter(player => player.hyper && !player.departed && player.lives !== 0)
+    .map(player => hyperDemon.deadline(player.hyper)));
+}
+
+function canSkipRound(room, player) {
   const round = room.round;
-  if (!round || round.deadline === undefined || now < round.deadline || room.phase === "closed") return false;
+  if (!player.hyper || !round || !eligible(room, player)) return false;
+  if (!round.doodle) return room.phase === "guessing" && !round.guesses.has(player.id) && !round.timedOut.has(player.id);
+  if (room.phase === "reveal") return false;
+  return !round.ballots.has(player.id) && !round.finalAttempts?.has(player.id) && !round.results.some(result => result.id === player.id);
+}
+
+function tick(room, now = Date.now()) {
+  if (room.phase === "closed" || room.phase === "finished") return false;
+  if (room.phase === "race") return tickRace(room, now);
+  let eliminated = false;
+  for (const player of room.players) {
+    if (!player.departed && hyperDemon.settle(player, now)) eliminated = true;
+  }
+  if (eliminated) {
+    if (!room.players.some(player => player.lives !== 0 && !player.departed)) finishGame(room, now);
+    else if (room.round?.doodle) doodleProgress(room);
+    else revealWhenReady(room);
+    touch(room);
+  }
+  const round = room.round;
+  if (!round || round.deadline === undefined || now < round.deadline) return eliminated;
   if (round.doodle) doodleProgress(room, true);
   else if (room.phase === "guessing") {
     if (room.mode === "question") {
@@ -527,14 +725,16 @@ function tick(room, now = Date.now()) {
   return true;
 }
 
-function finishGame(room) {
+function finishGame(room, now = Date.now()) {
   const members = room.players.filter(member => !member.departed);
-  const best = Math.max(...members.map(member => member.score));
+  members.forEach(member => hyperDemon.finish(member, now));
+  const best = members.slice().sort(hyperDemon.compareResults)[0];
   members.forEach(member => {
     member.total += member.score;
-    if (member.score === best) member.wins += 1;
+    if (hyperDemon.compareResults(member, best) === 0) member.wins += 1;
   });
   room.round = undefined;
+  room.race = undefined;
   room.phase = "finished";
 }
 
@@ -574,20 +774,35 @@ function pickMarathonMode(weights, players) {
 }
 
 function startGame(room) {
+  const survival = room.settings.modifiers?.includes("hyper-demon");
+  const spam = room.settings.modifiers?.includes("spam");
+  const individual = survival || spam;
   room.players.forEach(member => {
-    member.score = 0;
-    member.lives = member.departed ? 0 : (room.matchMode ?? room.mode) === "gartic" ? null : room.settings.lives || null;
+    member.hyper = survival && !member.departed ? hyperDemon.create() : undefined;
+    member.run = individual && !member.departed ? { index: 0, phase: "preparing" } : undefined;
+    member.score = member.hyper?.balance ?? 0;
+    member.lives = member.departed ? 0 : survival ? 1 : spam || (room.matchMode ?? room.mode) === "gartic" ? null : room.settings.lives || null;
   });
   room.round = undefined;
   room.number = 1;
+  if (individual) {
+    const mode = pickMarathonMode(room.settings.marathonWeights, 1);
+    if (!mode) return finishGame(room);
+    room.race = { first: 0, clues: [], mode, duration: spam ? Math.round(room.settings.spamMinutes * 60_000) : undefined };
+    room.sequence += 1;
+    room.phase = "race";
+    return;
+  }
   prepareRound(room);
 }
 
 function act(room, player, body) {
   tick(room);
-  if (["lock", "lobby", "modes", "setup", "mode", "clue", "next", "again", "end", "kick"].includes(body.action) && player.id !== room.host) {
+  if ((["lock", "lobby", "modes", "setup", "mode", "clue", "race-clue", "again", "end", "kick"].includes(body.action) ||
+      (body.action === "next" && room.phase !== "race")) && player.id !== room.host) {
     problem(403, "Only the host can do that.");
   }
+  if (room.phase === "race" && ["race-clue", "guess", "skip", "next", "spectate"].includes(body.action)) return raceAction(room, player, body);
   switch (body.action) {
     case "name":
       requirePhase(room, "lobby");
@@ -609,15 +824,29 @@ function act(room, player, body) {
     case "setup": {
       requirePhase(room, "setup");
       requireMode(room, room.mode);
-      const turnSeconds = body.turnSeconds ?? 60;
-      if (!integer(body.lives) || !integer(body.rounds) || !integer(turnSeconds) || (turnSeconds !== 0 && turnSeconds < 5) || turnSeconds > 600) problem(400, "Enter valid settings. Turn time must be 0 for unlimited or 5 to 600 seconds.");
-      const settings = { lives: body.lives, rounds: body.rounds, turnSeconds, stats: room.stats };
+      const modifiers = room.mode === "marathon" ? body.modifiers ?? [] : [];
+      if (!Array.isArray(modifiers) || modifiers.some(modifier => !["hyper-demon", "spam"].includes(modifier))) problem(400, "Choose available Marathon modifiers.");
+      const spam = modifiers.includes("spam");
+      if (spam && modifiers.includes("hyper-demon")) problem(400, "Choose either Spam Mode or Hyper Demon.");
+      const individual = modifiers.length > 0;
+      const rounds = individual ? 0 : body.rounds;
+      const lives = individual && !integer(body.lives) ? room.settings?.lives ?? 3 : body.lives;
+      const turnSeconds = spam ? room.settings?.turnSeconds ?? 60 : body.turnSeconds ?? 60;
+      if (!integer(lives) || !integer(rounds) || !integer(turnSeconds) || (turnSeconds !== 0 && turnSeconds < 5) || turnSeconds > 600) problem(400, "Enter valid settings. Turn time must be 0 for unlimited or 5 to 600 seconds.");
+      const settings = { lives, rounds, turnSeconds, stats: room.stats };
+      if (spam) {
+        const minutes = body.spamMinutes ?? 2;
+        if (!Number.isFinite(minutes) || minutes < 0.01 || minutes > 1440) problem(400, "Enter a Spam Mode match length between 0.01 and 1440 minutes.");
+        settings.spamMinutes = minutes;
+      }
       if (room.mode === "marathon") {
+        settings.modifiers = [...new Set(modifiers)];
         const weights = Object.fromEntries(Object.keys(marathonModes).map(mode => [mode, marathonWeight(body.marathonWeights, mode)]));
         if (!Object.values(weights).every(weight => integer(weight) && weight <= maxMarathonFrequency)) {
           problem(400, "Set each Marathon frequency to a whole number from 0 to 5.");
         }
-        if (!marathonOptions(weights, room.players.filter(member => !member.departed).length).length) problem(400, "Set at least one available Marathon mode above 0.");
+        const players = individual ? 1 : room.players.filter(member => !member.departed).length;
+        if (!marathonOptions(weights, players).length) problem(400, "Set at least one available Marathon mode above 0.");
         settings.marathonWeights = weights;
       }
       room.settings = settings;
@@ -662,6 +891,7 @@ function act(room, player, body) {
           round.timedOut.clear();
         }
         round.guesses.set(player.id, body.guess);
+        if (player.hyper) player.hyper.rounds += 1;
         if (room.mode === "question") nextQuestionPlayer(room, player.id);
         else revealWhenReady(room);
         break;
@@ -674,6 +904,14 @@ function act(room, player, body) {
       state.used[body.question] = used + 1;
       state.history.push(answer);
       nextQuestionPlayer(room, player.id);
+      break;
+    }
+    case "skip": {
+      if (body.sequence !== room.sequence || !canSkipRound(room, player)) problem(409, "This round cannot be skipped.");
+      (room.round.skipped ??= new Set()).add(player.id);
+      hyperDemon.adjust(player, Date.now(), 0, true);
+      if (room.round.doodle) doodleProgress(room);
+      else revealWhenReady(room);
       break;
     }
     case "ink":
@@ -695,7 +933,7 @@ function act(room, player, body) {
       }
       break;
     case "end":
-      requirePhase(room, "preparing", "guessing", ...doodlePhases);
+      requirePhase(room, "preparing", "guessing", "race", ...doodlePhases);
       if (body.sequence !== room.sequence) problem(409, "This game is no longer current.");
       finishGame(room);
       break;
@@ -716,7 +954,7 @@ function act(room, player, body) {
 }
 
 const api = { act, createRoom, doodleModes, expirePlayers, expireReservedSeats, garticMinimumPoints, inkColours, isAvatar, join, marathonModes, marathonOptions, maxMarathonFrequency, maxPlayers, maxStrokes,
-  marathonWeight, pickMarathonMode, playerName, problem, removePlayer, requirePhase, reserveSeat, resumeSeat, snapshot, tick };
+  marathonWeight, nextDeadline, pickMarathonMode, playerName, problem, removePlayer, requirePhase, reserveSeat, resumeSeat, snapshot, tick };
 if (typeof module === "object" && module.exports) module.exports = api;
 else root.PokedexRooms = api;
 })(globalThis);

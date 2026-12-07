@@ -34,7 +34,8 @@
     ["laugh", ["Laughing", "emote_king_laugh.webp"]], ["angry", ["Angry", "emote_king_angry.webp"]]
   ]);
   let lastEmote = -Infinity;
-  const answerFields = ["classicAnswer", "shinyAnswer", "questionAnswer", "nameAnswer", "submitAnswer"];
+  const answerFields = ["classicAnswer", "shinyAnswer", "questionAnswer", "nameAnswer", "submitAnswer", "skipRound"];
+  let hyperDisplayTimer;
   const isHost = () => Boolean(room && room.host === room.me);
   const canDoodle = () => isHost() && room.players.filter(player => !player.departed).length >= 3;
   const currentScreen = () => document.querySelector(".screen.active")?.id;
@@ -189,6 +190,8 @@
     roomEpoch += 1;
     clearTimeout(deadlineTimer);
     clearTimeout(seatExpiryTimer);
+    clearInterval(hyperDisplayTimer);
+    hyperDisplayTimer = undefined;
     if (!preserveSeat) saveRoomSession(null);
     updateClock();
     doodle.reset();
@@ -201,6 +204,7 @@
     previousLinks.forEach(link => { clearTimeout(link.timer); link.pipe.close(); });
     previousPeer?.destroy();
     seat = room = game = shownPhase = shownRound = preparing = undefined;
+    $("spectatorControls").classList.add("hide");
     sending = false;
     $("enterOnline").disabled = false;
     $("onlineEntryStatus").textContent = "";
@@ -217,16 +221,25 @@
     const joining = !room;
     const changed = shownPhase !== state.phase;
     const newSequence = room?.sequence !== state.sequence;
+    const newRace = state.race && state.race.id !== room?.race?.id;
     room = state;
     shownPhase = state.phase;
+    if (state.serverNow !== undefined && state.phase !== "finished") {
+      hyperDisplayTimer ??= setInterval(updateSurvivalHud, 150);
+    } else {
+      clearInterval(hyperDisplayTimer);
+      hyperDisplayTimer = undefined;
+    }
     if (newSequence) {
       doodle.reset();
       for (const id of ["quizLayout", "doodlePanel", "feedback", "nextRound"]) $(id).classList.add("hide");
       $("prompt").textContent = "";
       $("feedback").textContent = "";
     }
-    updateClock(state.doodle?.secondsLeft ?? state.secondsLeft);
-    if (room.settings?.turnSeconds === 0 && ["guessing", "picking", "drawing", "final-guess", "ranking"].includes(room.phase)) {
+    const spam = state.race && state.settings?.modifiers?.includes("spam");
+    $("roundTimer").setAttribute("aria-label", spam ? "Spam Mode time remaining" : "Time remaining");
+    updateClock(spam ? state.race.matchSecondsLeft : state.doodle?.secondsLeft ?? state.secondsLeft);
+    if (!spam && room.settings?.turnSeconds === 0 && ["guessing", "picking", "drawing", "final-guess", "ranking"].includes(room.phase)) {
       $("roundTimer").textContent = "Untimed";
       $("roundTimer").classList.remove("hide");
     }
@@ -238,12 +251,18 @@
     $("onlinePhase").classList.toggle("hide", !phase);
     if (phase) {
       const modeLabel = marathonLabels[room.mode] || (room.mode === "height" ? "Height" : "Weight");
-      $("onlinePhase").textContent = room.matchMode === "marathon" ? `Marathon · ${modeLabel} · ${phase[0]}` : phase[0];
+      $("onlinePhase").textContent = room.matchMode === "marathon" ? `${spam ? "Spam Mode" : "Marathon"} · ${modeLabel} · ${phase[0]}` : phase[0];
       $("onlinePhase").dataset.tone = phase[1];
     }
-    if (changed && room.phase === "preparing" && room.number === 1) recap.clear();
-    if (room.phase === "reveal" && !recap.has(room.sequence)) rememberRound();
+    if (newRace || (!room.race && changed && room.phase === "preparing" && room.number === 1)) recap.clear();
+    if (room.phase === "reveal" && !room.race?.spectating && !recap.has(room.sequence)) rememberRound();
     const host = isHost();
+    $("spectatorControls").classList.toggle("hide", !room.race?.spectating);
+    if (room.race) {
+      showRace(changed);
+      if (host) prepareRaceClue();
+      return;
+    }
     if (room.phase === "lobby") {
       if (changed) {
         if (joining) clearDrawing();
@@ -285,7 +304,8 @@
         return;
       }
       if (room.phase === "setup" && changed) {
-        showMarathonSetup(room.matchMode, true, room.settings?.marathonWeights, room.players.filter(player => !player.departed).length);
+        showMarathonSetup(room.matchMode, true, room.settings?.marathonWeights, room.players.filter(player => !player.departed).length,
+          room.matchMode === "marathon" ? room.settings?.modifiers : undefined, room.settings?.spamMinutes);
         if (room.settings) {
           $("startingLives").value = room.settings.lives;
           $("roundLimit").value = room.settings.rounds;
@@ -305,6 +325,10 @@
         if (currentScreen() === "leaderboardScreen") standings();
       }
       if (room.phase === "preparing") {
+        if (room.serverNow !== undefined && currentScreen() === "gameScreen") {
+          game = { players: room.players, active: -1, awaitingNext: true, roundResults: [], hyperClockOffset: Date.now() - room.serverNow };
+          renderHud();
+        }
         if (changed || newSequence) {
           $("roundTitle").textContent = `Round ${room.number}${room.settings.rounds ? ` of ${room.settings.rounds}` : ""}`;
           $("turnStatus").textContent = "Preparing round";
@@ -322,7 +346,8 @@
       $("roundTitle").textContent = `Round ${room.number}${room.settings.rounds ? ` of ${room.settings.rounds}` : ""}`;
       const active = room.doodle.drawer || room.me;
       game = {
-        players: room.players.map(player => ({ ...player, lives: room.mode === "gartic" ? Infinity : player.lives ?? Infinity })),
+        players: room.players.map(player => ({ ...player, lives: room.mode === "gartic" && !player.hyper ? Infinity : player.lives ?? Infinity })),
+        hyperClockOffset: room.serverNow === undefined ? 0 : Date.now() - room.serverNow,
         active: room.players.findIndex(player => player.id === active), roundResults: [],
         awaitingNext: room.phase !== "drawing"
       };
@@ -371,8 +396,8 @@
 
   function scheduleDeadline(current) {
     clearTimeout(deadlineTimer);
-    const deadline = current.room.round?.deadline;
-    if (deadline === undefined || current.room.phase === "closed") return;
+    const deadline = Room.nextDeadline(current.room);
+    if (!Number.isFinite(deadline) || ["closed", "finished"].includes(current.room.phase)) return;
     deadlineTimer = setTimeout(() => {
       if (authority !== current) return;
       if (Room.tick(current.room)) publish();
@@ -566,7 +591,7 @@
   }
 
   function acceptConnection(connection) {
-    if (!authority || connection.label !== "pokedex-room-v10") {
+    if (!authority || connection.label !== "pokedex-room-v13") {
       connection.close();
       return;
     }
@@ -657,7 +682,7 @@
         if (error.type === "peer-unavailable") fail("Room not found. Check the code and try again.");
         else fail("Could not connect to the room. Try again.");
       });
-      const connection = peer.connect(Peer.roomId(code), { label: "pokedex-room-v10", reliable: true });
+    const connection = peer.connect(Peer.roomId(code), { label: "pokedex-room-v13", reliable: true });
       if (!connection) throw new Error("Could not start the connection. Try again.");
       return Peer.transport(connection, handlers);
     }, () => {
@@ -981,6 +1006,58 @@
     }
   }
 
+  async function prepareRaceClue() {
+    const race = room?.race;
+    const current = authority;
+    if (!race?.request || !current) return;
+    const { index, mode } = race.request;
+    const key = `${race.id}:${index}`;
+    if (preparing === key) return;
+    preparing = key;
+    try {
+      const data = await makeClue({ mode, settings: room.settings });
+      if (authority !== current || room?.race?.id !== race.id) return;
+      Room.act(current.room, current.player, { action: "race-clue", sequence: race.id, index, ...data });
+      publish();
+    } catch (error) {
+      if (authority !== current || room?.race?.id !== race.id) return;
+      if (room.revision !== current.room.revision) publish();
+      if (!room?.race || room.race.id !== race.id) return;
+      if (room.phase === "preparing") status(`${error.message} Retrying.`);
+      setTimeout(() => {
+        if (authority !== current || room?.race?.id !== race.id || preparing !== key) return;
+        preparing = undefined;
+        prepareRaceClue();
+      }, 2000);
+    }
+  }
+
+  function showRace(changed) {
+    const { viewing, spectating } = room.race;
+    const player = room.players.find(candidate => candidate.id === viewing);
+    if (spectating) {
+      const select = $("spectatorPlayer");
+      const survivors = room.players.filter(candidate => !candidate.departed && candidate.lives !== 0);
+      const optionsChanged = select.options.length !== survivors.length || survivors.some((candidate, index) =>
+        select.options[index].value !== candidate.id || select.options[index].text !== candidate.name);
+      if (optionsChanged) select.replaceChildren(...survivors.map(candidate => new Option(candidate.name, candidate.id)));
+      select.value = viewing;
+    }
+    $("doodlePanel").classList.add("hide");
+    $("quizLayout").classList.toggle("hide", room.phase === "preparing");
+    if (room.phase === "preparing") {
+      if (currentScreen() !== "gameScreen") screen("gameScreen");
+      game = { players: room.players, active: -1, awaitingNext: true, roundResults: [], hyperClockOffset: Date.now() - room.serverNow };
+      $("roundTitle").textContent = `Round ${room.number}`;
+      $("turnStatus").textContent = "Preparing question";
+      renderHud();
+    } else {
+      if (changed) status();
+      showRound(changed);
+    }
+    if (spectating) $("turnStatus").textContent = `Spectating ${player.name}`;
+  }
+
   function safeImage(value) {
     return typeof value === "string" && (
       /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(value) ||
@@ -1072,11 +1149,13 @@
       $("pokemonSearch").value = "";
       $("suggestions").classList.remove("active");
     }
-    const canAnswer = room.phase === "guessing" && !locked && player.lives !== 0 && (!isQuestion || room.questions.active === room.me);
+    const canAnswer = room.phase === "guessing" && !locked && player.lives !== 0 && !room.race?.spectating && (!isQuestion || room.questions.active === room.me);
+    const canAdvance = room.race ? !room.race.spectating : isHost();
     game = {
       kind: room.mode, flow: NUMERIC_MODES.has(room.mode) ? "classic" : "guess",
       roster: BASE_FORM_GUESS_MODES.has(room.mode) ? pokedex.filter(p => p.isDefault ?? p.id === p.speciesId) : pokedex,
       players: room.players.map(p => ({ ...p, lives: p.lives === null ? Infinity : p.lives })),
+      hyperClockOffset: room.serverNow === undefined ? 0 : Date.now() - room.serverNow,
       active: isQuestion ? room.players.findIndex(p => p.id === room.questions.active) : active,
       awaitingNext: isQuestion ? room.phase !== "guessing" : !canAnswer,
       onlineCanAnswer: canAnswer,
@@ -1102,10 +1181,11 @@
     }
     if (canAnswer) $("submitAnswer").classList.remove("hide");
     $("submitAnswer").disabled = !canAnswer;
-    $("nextRound").classList.toggle("hide", room.phase !== "reveal" || !isHost());
+    $("skipRound").classList.toggle("hide", !canAnswer || !room.race);
+    $("nextRound").classList.toggle("hide", room.phase !== "reveal" || !canAdvance);
     if (room.phase === "reveal") {
       $("nextRound").textContent = room.last ? "View results" : "Next question";
-      $("turnStatus").textContent = isHost() ? "Round complete" : "Round complete. Waiting for the host.";
+      $("turnStatus").textContent = canAdvance ? "Round complete" : "Round complete. Waiting for the host.";
       reveal();
     } else {
       $("feedback").classList.add("hide");
@@ -1134,12 +1214,12 @@
       <ul class="answer-list result-list">${ranked.map(result => {
         const player = room.players.find(p => p.id === result.id);
         const guess = result.guess;
-        const guessLabel = result.timedOut ? "Time ran out" : typeof guess === "string" ? guess : typeof guess === "number" ? round(guess)
+        const guessLabel = result.skipped ? "Skipped this round" : result.timedOut ? "Time ran out" : typeof guess === "string" ? guess : typeof guess === "number" ? round(guess)
           : Array.isArray(guess) ? guess.map(round).join(" · ") : pokedex.find(p => p.id === guess.id)?.display || `#${guess.speciesId}`;
         return `<li class="answer-row"><div class="result-line"><strong>${avatarMarkup(player)}${escapeHtml(player.name)}</strong>
           ${result.lostLife && result.points === 0 ? "" : `<span class="result-points">+${result.points} pts</span>`}
           ${result.lostLife ? '<span class="result-life">-1 life</span>' : ""}</div>
-          ${result.timedOut ? "<p>Time ran out.</p>" : room.mode === "shiny" ? `<p>Picked colour ${colourSwatch(safeColour(guess))}</p>`
+          ${result.skipped ? "<p>Skipped this round.</p>" : result.timedOut ? "<p>Time ran out.</p>" : room.mode === "shiny" ? `<p>Picked colour ${colourSwatch(safeColour(guess))}</p>`
             : `<p>Guess: ${escapeHtml(String(guessLabel))}</p>`}</li>`;
       }).join("")}</ul></div>`;
     $("feedback").classList.remove("hide");
@@ -1148,13 +1228,13 @@
   function showFinal() {
     doodle.reset();
     game = undefined;
-    const players = room.players.filter(player => !player.departed).sort((a, b) => b.score - a.score);
-    const best = players[0]?.score;
+    const players = room.players.filter(player => !player.departed).sort(hyperDemon.compareResults);
+    const winners = players.filter(player => hyperDemon.compareResults(player, players[0]) === 0);
     $("gameOverTitle").textContent = "Group recap";
-    renderRecap(players.filter(player => player.score === best));
+    renderRecap(winners);
     $("finalScores").innerHTML = players.map(player =>
-      `<div class="answer-row"><div class="result-line"><strong>${avatarMarkup(player)}${escapeHtml(player.name)}${player.score === best ? " · Winner" : ""}</strong>
-        <span class="result-points">${player.score} pts</span></div></div>`).join("");
+      `<div class="answer-row"><div class="result-line"><strong>${avatarMarkup(player)}${escapeHtml(player.name)}${winners.includes(player) ? " · Winner" : ""}</strong>
+        <span class="result-points">${player.score} pts</span></div>${player.hyper ? `<p class="result-message">${survivalSummary(player)}</p>` : ""}</div>`).join("");
     for (const id of ["playAgain", "anotherMode"]) $(id).classList.toggle("hide", !isHost());
     screen("gameOverScreen");
     if (!isHost()) status("Waiting for the host to start another game.");
@@ -1218,11 +1298,12 @@
   function leaveGame() {
     if (!isHost() || !(room.doodle || ["preparing", "guessing", "reveal"].includes(room.phase))) return;
     if (window.confirm("End this game and show the results? The room will stay open.")) {
-      return action("end", { sequence: room.sequence });
+      return action("end", { sequence: room.race?.id ?? room.sequence });
     }
   }
 
   $("hostOnline").addEventListener("click", () => chooseEntry(false));
+  $("spectatorPlayer").addEventListener("change", event => action("spectate", { playerId: event.target.value }));
   $("joinOnline").addEventListener("click", () => chooseEntry(true));
   $("onlineEntry").addEventListener("submit", enter);
   $("onlineBack").addEventListener("click", () => { cancelEntry(); status(); });
@@ -1264,18 +1345,20 @@
 
   window.OnlineGame = {
     active: () => Boolean(seat), isHost, canDoodle, leaveGame, submit, showQuestionControls, avatarMarkup,
+    skip: () => game?.onlineCanAnswer && action("skip", { sequence: room.sequence }),
     setup: () => {
       const weights = room?.matchMode === "marathon" ? readMarathonWeights() : undefined;
       if (room?.matchMode === "marathon" && !weights) return;
-      return action("setup", { lives: $("startingLives").valueAsNumber, rounds: $("roundLimit").valueAsNumber,
-        turnSeconds: $("turnSeconds").valueAsNumber, marathonWeights: weights });
+      return action("setup", { lives: $("startingLives").valueAsNumber, rounds: $("roundLimit").disabled ? 0 : $("roundLimit").valueAsNumber,
+        turnSeconds: $("turnSeconds").valueAsNumber, marathonWeights: weights, modifiers: readMarathonModifiers(),
+        spamMinutes: $("spamMinutes").disabled ? undefined : $("spamMinutes").valueAsNumber });
     },
     mode: (mode, stats) => action("mode", { mode, stats }),
     backToLobby: () => isHost() && window.confirm("Go back to the online lobby?") && action("lobby"),
     backToModes: async destination => {
       if (isHost() && await action("modes") && room?.phase === "modes") screen(destination);
     },
-    next: () => isHost() && action("next", { sequence: room.sequence }),
+    next: () => (room?.race ? !room.race.spectating : isHost()) && action("next", { sequence: room.sequence }),
     leaveResults: destination => isHost() && action(destination === "replay" ? "again" : "modes")
   };
 

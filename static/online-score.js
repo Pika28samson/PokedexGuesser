@@ -112,7 +112,75 @@
     return { points, lose: points === 0 };
   }
 
-  const api = { rgbToOklab, colourDistance, shinyPoints, questionScore, scoreDiff, validOnlineGuess, scoreOnlineGuess };
+  const hyperDrainInterval = 6;
+  const hyperDrainIncrease = 0.1;
+  const hyperAnswerPenalty = 0.2;
+
+  const hyperDemon = {
+    create: () => ({ balance: 500, startedAt: null, measuredAt: null, endedAt: null, penalties: 0, rounds: 0 }),
+    start(state, now) {
+      if (state.startedAt === null) state.startedAt = state.measuredAt = now;
+    },
+    rate(state, now) {
+      const elapsedSeconds = state.startedAt === null ? 0 : Math.max(0, (state.endedAt ?? now) - state.startedAt) / 1000;
+      const steps = Math.floor(elapsedSeconds / hyperDrainInterval);
+      return 4 + steps * hyperDrainIncrease + state.penalties * hyperAnswerPenalty;
+    },
+    balance(state, now) {
+      if (state.startedAt === null || state.endedAt !== null) return state.balance;
+      const cost = time => {
+        const seconds = Math.max(0, time - state.startedAt) / 1000;
+        const steps = Math.floor(seconds / hyperDrainInterval);
+        const ramp = hyperDrainInterval * steps * (steps - 1) / 2 + steps * (seconds % hyperDrainInterval);
+        return (4 + state.penalties * hyperAnswerPenalty) * seconds + hyperDrainIncrease * ramp;
+      };
+      return Math.max(0, state.balance - (cost(Math.max(now, state.measuredAt)) - cost(state.measuredAt)));
+    },
+    deadline(state) {
+      if (state.startedAt === null || state.endedAt !== null) return Infinity;
+      let low = state.measuredAt, high = low + Math.ceil(state.balance / 4 * 1000);
+      while (low < high) {
+        const middle = Math.floor((low + high) / 2);
+        if (this.balance(state, middle) > 0) low = middle + 1;
+        else high = middle;
+      }
+      return low;
+    },
+    settle(player, now) {
+      const state = player.hyper;
+      if (!state || state.startedAt === null || state.endedAt !== null) return false;
+      const balance = this.balance(state, now);
+      if (balance === 0) {
+        state.endedAt = this.deadline(state);
+        player.lives = 0;
+      }
+      state.balance = balance;
+      state.measuredAt = now;
+      player.score = Math.ceil(balance);
+      return state.endedAt !== null;
+    },
+    adjust(player, now, points, penalty = false) {
+      if (!player.hyper) { player.score += points; return; }
+      this.settle(player, now);
+      if (player.hyper.endedAt !== null || player.departed) return;
+      player.hyper.balance += points;
+      if (penalty) player.hyper.penalties += 1;
+      player.score = Math.ceil(player.hyper.balance);
+    },
+    finish(player, now) {
+      if (!player.hyper) return;
+      this.settle(player, now);
+      player.hyper.endedAt ??= now;
+    },
+    finishRank(player) {
+      return player.hyper ? player.hyper.endedAt - (player.hyper.startedAt ?? player.hyper.endedAt) : player.score;
+    },
+    compareResults(a, b) {
+      return hyperDemon.finishRank(b) - hyperDemon.finishRank(a) || b.score - a.score;
+    }
+  };
+
+  const api = { rgbToOklab, colourDistance, shinyPoints, questionScore, scoreDiff, validOnlineGuess, scoreOnlineGuess, hyperDemon };
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.PokedexScoring = api;
 })(globalThis);
