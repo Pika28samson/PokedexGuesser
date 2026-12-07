@@ -4,7 +4,7 @@
 const { scoreOnlineGuess, validOnlineGuess } = typeof module === "object" && module.exports
   ? require("./online-score.js") : root.PokedexScoring;
 const disconnectLimit = 90_000;
-const marathonModes = Object.freeze({ shadow: 3, specific: 2, stats: 1, shiny: 3, measurements: 2,
+const marathonModes = Object.freeze({ shadow: 3, best: 2, stats: 1, shiny: 3, measurements: 2,
   pixel: 3, number: 1, description: 1, "draw-battle": 2, gartic: 2 });
 const maxMarathonFrequency = 5;
 const maxPlayers = 6;
@@ -543,8 +543,15 @@ function requireMode(room, mode) {
   if (doodleModes.has(mode) && room.players.filter(member => !member.departed).length < 3) problem(400, "Doodle needs at least three players.");
 }
 
+function marathonWeight(weights, mode) {
+  if (mode === "best" && !Object.hasOwn(weights ?? {}, mode)) return weights?.specific;
+  return weights?.[mode];
+}
+
 function marathonOptions(weights, players) {
-  return players ? Object.entries(weights).filter(([mode, weight]) => weight > 0 && (players >= 3 || !doodleModes.has(mode))) : [];
+  if (!players) return [];
+  return Object.keys(marathonModes).map(mode => [mode, marathonWeight(weights, mode)])
+    .filter(([mode, weight]) => weight > 0 && (players >= 3 || !doodleModes.has(mode)));
 }
 
 function prepareRound(room) {
@@ -606,7 +613,7 @@ function act(room, player, body) {
       if (!integer(body.lives) || !integer(body.rounds) || !integer(turnSeconds) || (turnSeconds !== 0 && turnSeconds < 5) || turnSeconds > 600) problem(400, "Enter valid settings. Turn time must be 0 for unlimited or 5 to 600 seconds.");
       const settings = { lives: body.lives, rounds: body.rounds, turnSeconds, stats: room.stats };
       if (room.mode === "marathon") {
-        const weights = Object.fromEntries(Object.keys(marathonModes).map(mode => [mode, body.marathonWeights?.[mode]]));
+        const weights = Object.fromEntries(Object.keys(marathonModes).map(mode => [mode, marathonWeight(body.marathonWeights, mode)]));
         if (!Object.values(weights).every(weight => integer(weight) && weight <= maxMarathonFrequency)) {
           problem(400, "Set each Marathon frequency to a whole number from 0 to 5.");
         }
@@ -627,7 +634,7 @@ function act(room, player, body) {
       }
       room.mode = mode;
       room.matchMode = mode;
-      room.stats = mode === "specific" ? [...new Set(stats)] : mode === "marathon" ? ["hp", "attack", "defense", "special-attack", "special-defense", "speed"] : [];
+      room.stats = mode === "specific" ? [...new Set(stats)] : [];
       room.phase = "setup";
       break;
     }
@@ -702,7 +709,7 @@ function act(room, player, body) {
 }
 
 const api = { act, createRoom, doodleModes, expirePlayers, expireReservedSeats, garticMinimumPoints, inkColours, isAvatar, join, marathonModes, marathonOptions, maxMarathonFrequency, maxPlayers, maxStrokes,
-  pickMarathonMode, playerName, problem, removePlayer, requirePhase, reserveSeat, resumeSeat, snapshot, tick };
+  marathonWeight, pickMarathonMode, playerName, problem, removePlayer, requirePhase, reserveSeat, resumeSeat, snapshot, tick };
 if (typeof module === "object" && module.exports) module.exports = api;
 else root.PokedexRooms = api;
 })(globalThis);

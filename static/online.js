@@ -216,8 +216,15 @@
     if (state.phase === "closed") return disconnect("The host closed the room.");
     const joining = !room;
     const changed = shownPhase !== state.phase;
+    const newSequence = room?.sequence !== state.sequence;
     room = state;
     shownPhase = state.phase;
+    if (newSequence) {
+      doodle.reset();
+      for (const id of ["quizLayout", "doodlePanel", "feedback", "nextRound"]) $(id).classList.add("hide");
+      $("prompt").textContent = "";
+      $("feedback").textContent = "";
+    }
     updateClock(state.doodle?.secondsLeft ?? state.secondsLeft);
     if (room.settings?.turnSeconds === 0 && ["guessing", "picking", "drawing", "final-guess", "ranking"].includes(room.phase)) {
       $("roundTimer").textContent = "Untimed";
@@ -287,8 +294,9 @@
         if (currentScreen() === "leaderboardScreen") standings();
       }
       if (room.phase === "preparing") {
-        if (changed) {
-          $("nextRound").classList.add("hide");
+        if (changed || newSequence) {
+          $("roundTitle").textContent = `Round ${room.number}${room.settings.rounds ? ` of ${room.settings.rounds}` : ""}`;
+          $("turnStatus").textContent = "Preparing round";
           status("Preparing the next clue…");
         }
         prepareClue();

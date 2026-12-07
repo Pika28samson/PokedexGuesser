@@ -3508,7 +3508,7 @@
       screen("setupScreen");
     }
 
-    const marathonLabels = { shadow: "Silhouette", specific: "Specific stat", stats: "Guess by stats", shiny: "Shiny", measurements: "Height or weight",
+    const marathonLabels = { shadow: "Silhouette", best: "Best stat", specific: "Specific stat", stats: "Guess by stats", shiny: "Shiny", measurements: "Height or weight",
       pixel: "Pixelated", number: "Pokédex number", description: "Description", "draw-battle": "Draw Battle", gartic: "Gartic" };
 
     let marathonPlayerCount = 1;
@@ -3518,14 +3518,14 @@
       field.classList.toggle("hide", kind !== "marathon");
       field.disabled = kind !== "marathon";
       if (kind !== "marathon") return;
-      const { marathonModes, maxMarathonFrequency, doodleModes } = window.PokedexRooms;
+      const { marathonModes, marathonWeight, maxMarathonFrequency, doodleModes } = window.PokedexRooms;
       const choices = Object.entries(marathonModes).filter(([mode]) => online || !doodleModes.has(mode));
       const savedMax = Math.max(0, ...Object.values(saved ?? {}));
       // Older rooms stored percentages. Convert them to the closest frequency.
       const scale = savedMax > maxMarathonFrequency ? Math.max(5, savedMax / maxMarathonFrequency) : 1;
       $("marathonWeights").innerHTML = choices.map(([mode, defaultWeight]) => {
         const label = marathonLabels[mode];
-        const weight = saved?.[mode] ?? defaultWeight * scale;
+        const weight = marathonWeight(saved, mode) ?? defaultWeight * scale;
         const frequency = weight > 0 ? Math.max(1, Math.round(weight / scale)) : 0;
         return `<div class="marathon-mode" data-mode-frequency="${mode}" data-frequency="${frequency}">
           <div><strong>${label}</strong><small></small></div>
@@ -3622,6 +3622,7 @@
     async function newRound() {
       const session = game;
       const retry = session.retryRound;
+      const previousPokemon = session.current;
       session.retryRound = false;
       game.round += 1;
       if (game.marathonWeights && !retry) {
@@ -3632,7 +3633,8 @@
         $("onlinePhase").classList.remove("hide");
         $("pokemonSearch").placeholder = game.kind === "number" ? "Search by Pokémon name" : "Search by Pokémon name or Pokédex number";
       }
-      if (game.kind === "specific") game.stat = rand(game.marathonWeights ? STAT_KEYS : selectedStats);
+      session.current = session.shinyRound = session.section = session.pixelImage = session.question = null;
+      session.stat = game.kind === "specific" ? rand(selectedStats) : null;
       game.awaitingNext = true;
       game.roundResults = [];
       game.active = game.kind === "question" ? randomAlivePlayer() : firstAlivePlayer();
@@ -3653,8 +3655,7 @@
       $("feedback").classList.add("hide");
       try {
         if (session.kind === "shiny") {
-          session.shinyRound = null;
-          const clue = await chooseShinyRound(session);
+          const clue = await chooseShinyRound(session, previousPokemon);
           if (game !== session) return;
           if (!clue) throw new Error("Shiny artwork could not be loaded.");
           session.current = clue.pokemon;
@@ -3680,7 +3681,10 @@
         return;
       }
       if (game !== session) return;
-      game.question = game.kind === "question" ? createQuestionState(game.current) : null;
+      if (session.kind === "question") {
+        session.question = createQuestionState(session.current);
+        $("questionAction").value = "question";
+      }
       preparePlayerTurn();
     }
 
@@ -3798,9 +3802,9 @@
       return sprites.length ? { ...detail, sprite: sprites[0][0] } : detail;
     }
 
-    async function chooseShinyRound(session) {
-      const candidates = pokedex.filter(pokemon => pokemon.id !== session.current?.id);
-      if (!candidates.length && session.current) candidates.push(session.current);
+    async function chooseShinyRound(session, previousPokemon) {
+      const candidates = pokedex.filter(pokemon => pokemon.id !== previousPokemon?.id);
+      if (!candidates.length && previousPokemon) candidates.push(previousPokemon);
       for (let attempt = 0; attempt < 10 && candidates.length && game === session; attempt++) {
         const [pokemon] = candidates.splice(Math.floor(Math.random() * candidates.length), 1);
         const artwork = await loadShinyArtwork(pokemon);
@@ -4636,13 +4640,14 @@
 
     function answerArtwork() {
       const { sprite, display } = game.current;
-      return game.shinyRound
+      return game.kind === "shiny" && game.shinyRound
         ? markedSprite(game.shinyRound.shiny, `Shiny ${display}`, game.shinyRound.shinyMarker)
         : `<img crossorigin="anonymous" src="${sprite}" alt="${display}">`;
     }
 
     function shinyAnswerColour() {
-      return game.shinyRound ? `<div>Marked shiny pixel ${colourSwatch(game.shinyRound.shinyColour)}</div>` : "";
+      return game.kind === "shiny" && game.shinyRound
+        ? `<div>Marked shiny pixel ${colourSwatch(game.shinyRound.shinyColour)}</div>` : "";
     }
 
     function renderRoundResults(results) {
@@ -4758,8 +4763,17 @@
       return roster.find(p => p.name === needle || p.display.toLowerCase() === query);
     }
 
-    function matchesPokemonName(pokemon, query) {
-      return pokemon.display.toLowerCase().includes(query) || pokemon.name.includes(query.replace(/\s+/g, "-"));
+    function searchPokemonNames(roster, query) {
+      if (!query) return roster;
+      const slug = query.replace(/\s+/g, "-");
+      const exact = [], prefixes = [], partials = [];
+      for (const pokemon of roster) {
+        const name = pokemon.display.toLowerCase();
+        if (name === query || pokemon.name === slug) exact.push(pokemon);
+        else if (name.startsWith(query) || pokemon.name.startsWith(slug)) prefixes.push(pokemon);
+        else if (name.includes(query) || pokemon.name.includes(slug)) partials.push(pokemon);
+      }
+      return [...exact, ...prefixes, ...partials];
     }
 
     function dexNumberQuery(query) {
@@ -4795,7 +4809,7 @@
       }
       const number = dexNumberQuery(q);
       const matches = number === null
-        ? roster.filter(p => matchesPokemonName(p, q))
+        ? searchPokemonNames(roster, q)
         : hideNumber ? [] : roster.filter(p => p.speciesId === number);
       container.innerHTML = matches.map(p => `
         <button type="button" class="suggestion ${hideImages ? "no-img" : ""}" data-id="${p.id}">
@@ -4813,13 +4827,14 @@
       const number = dexNumberQuery(q);
       const type = $("dexType").value;
       const gen = $("dexGen").value;
-      let items = pokedex.filter(p =>
-        (number === null ? matchesPokemonName(p, q) : p.speciesId === number) &&
+      const entries = pokedex.filter(p =>
+        (number === null || p.speciesId === number) &&
         (!type || p.types.includes(type)) &&
         (!gen || p.generation === gen)
       );
-      if ($("dexSort").value === "name") items.sort((a, b) => a.display.localeCompare(b.display));
-      else items.sort((a, b) => a.speciesId - b.speciesId || a.id - b.id);
+      if ($("dexSort").value === "name") entries.sort((a, b) => a.display.localeCompare(b.display));
+      else entries.sort((a, b) => a.speciesId - b.speciesId || a.id - b.id);
+      const items = number === null ? searchPokemonNames(entries, q) : entries;
       const first = dexPage * dexPageSize;
       const page = items.slice(first, first + dexPageSize);
       const pageCount = Math.ceil(items.length / dexPageSize);
@@ -5011,9 +5026,9 @@
   <div class="emote-stream" id="emoteStream" aria-live="polite"></div>
   <details class="room-emotes hide" id="roomEmotes"><summary>Emotes</summary><div id="emoteOptions" class="emote-options"></div></details>
   <script src="./static/invite-qr.js"></script>
-  <script src="./static/online-room.js?v=21"></script>
+  <script src="./static/online-room.js?v=22"></script>
   <script src="./static/online-webrtc.js"></script>
   <script src="./static/online-doodle.js?v=7"></script>
-  <script src="./static/online.js?v=23"></script>
+  <script src="./static/online.js?v=24"></script>
 </body>
 </html>
