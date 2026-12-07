@@ -9,6 +9,12 @@ const marathonModes = Object.freeze({ shadow: 3, best: 2, stats: 1, shiny: 3, me
 const maxMarathonFrequency = 5;
 const maxPlayers = 6;
 const garticMinimumPoints = 50;
+const counterThreshold = 50;
+const counterStreak = 3;
+const counterResponseTime = 10_000;
+const counterParalysisTime = 15_000;
+const counterImmunityTime = 20_000;
+const counterCooldown = 30_000;
 const doodleModes = new Set(["draw-battle", "gartic"]);
 const doodlePhases = ["countdown", "preview", "picking", "drawing", "final-guess", "ranking", "reveal"];
 const inkColours = ["#222838", "#ffffff", "#e53d4f", "#f18a31", "#f4ce40", "#39a95c", "#288ce8", "#8450cd", "#ed72aa", "#845632"];
@@ -167,12 +173,13 @@ function expireReservedSeats(room, now = Date.now()) {
 
 function snapshot(room, player) {
   const round = room.round;
+  const counterActive = room.phase === "race" && room.settings.modifiers?.includes("counterattack");
   const result = {
     phase: room.phase, code: room.code, revision: room.revision, host: room.host, me: player.id,
     mode: room.mode, matchMode: room.matchMode ?? room.mode, settings: room.settings, sequence: room.sequence, number: room.number,
-    serverNow: room.settings?.modifiers?.includes("hyper-demon") ? Date.now() : undefined,
-    players: room.players.map(({ id, name, avatar, score, wins, total, lives, departed, hyper }) =>
-      ({ id, name, avatar, score, wins, total, lives, departed, hyper }))
+    serverNow: counterActive || room.settings?.modifiers?.includes("hyper-demon") ? Date.now() : undefined,
+    players: room.players.map(({ id, name, avatar, score, wins, total, lives, departed, hyper, counter }) =>
+      ({ id, name, avatar, score, wins, total, lives, departed, hyper, counter: counterActive && !departed && lives !== 0 ? counter : undefined }))
   };
   if (room.phase === "race") return raceSnapshot(room, player, result);
   if (round?.doodle && doodlePhases.includes(room.phase)) {
@@ -610,17 +617,69 @@ function openRaceQuestion(room, player, now) {
   if (player.hyper) hyperDemon.start(player.hyper, now);
 }
 
-function completeRaceQuestion(player, result, now) {
-  const { run } = player;
-  run.phase = "reveal";
-  run.deadline = undefined;
-  run.result = { id: player.id, ...result };
-  if (player.hyper && !result.skipped) player.hyper.rounds += 1;
-  hyperDemon.adjust(player, now, result.points, result.points === 0);
+function scoreCounterAnswer(room, player, points, now) {
+  const counter = player.counter;
+  if (!counter) return points;
+  if (now < counter.paralyzedUntil) return points / 2;
+  if (points < counterThreshold) {
+    counter.streak = 0;
+    return points;
+  }
+  if (counter.incoming && now < counter.incoming.deadline) {
+    counter.blockedUntil = now + 4_000;
+    counter.incoming = undefined;
+  }
+  counter.streak = Math.min(counterStreak, counter.streak + 1);
+  if (counter.streak < counterStreak || now < counter.cooldownUntil) return points;
+
+  let target;
+  let highestScore = -Infinity;
+  for (const rival of racePlayers(room)) {
+    if (rival === player || !rival.counter || now < rival.counter.immuneUntil || now < rival.counter.paralyzedUntil) continue;
+    const score = rival.hyper ? hyperDemon.balance(rival.hyper, now) : rival.score;
+    if (score > highestScore) {
+      highestScore = score;
+      target = rival;
+    }
+  }
+  if (target) {
+    counter.streak = 0;
+    counter.cooldownUntil = now + counterCooldown;
+    counter.lastTarget = target.id;
+    target.counter.immuneUntil = now + counterImmunityTime;
+    target.counter.incoming = { from: player.id, deadline: now + counterResponseTime };
+  }
+  return points;
 }
 
-function raceAction(room, player, body) {
-  const now = Date.now();
+function tickCounter(player, now) {
+  const counter = player.counter;
+  if (!counter) return false;
+  let changed = false;
+  if (counter.incoming && now >= counter.incoming.deadline) {
+    counter.paralyzedUntil = counter.incoming.deadline + counterParalysisTime;
+    counter.incoming = undefined;
+    counter.streak = 0;
+    changed = true;
+  }
+  if (counter.paralyzedUntil && now >= counter.paralyzedUntil) {
+    counter.paralyzedUntil = 0;
+    changed = true;
+  }
+  return changed;
+}
+
+function completeRaceQuestion(room, player, result, now) {
+  const { run } = player;
+  const points = scoreCounterAnswer(room, player, result.points, now);
+  run.phase = "reveal";
+  run.deadline = undefined;
+  run.result = { id: player.id, ...result, points, paralyzed: points < result.points || undefined };
+  if (player.hyper && !result.skipped) player.hyper.rounds += 1;
+  hyperDemon.adjust(player, now, points, result.points === 0);
+}
+
+function raceAction(room, player, body, now) {
   const { run } = player;
   if (body.action === "race-clue") {
     const request = raceClueRequest(room);
@@ -644,12 +703,12 @@ function raceAction(room, player, body) {
       pruneRaceClues(room);
     } else {
       if (run.phase !== "guessing") problem(409, "This question is not open for guesses.");
-      if (body.action === "skip") completeRaceQuestion(player, { points: 0, skipped: true }, now);
+      if (body.action === "skip") completeRaceQuestion(room, player, { points: 0, skipped: true }, now);
       else {
         const { mode, answer } = room.race.clues[run.index - room.race.first];
         if (!validOnlineGuess(mode, body.guess)) problem(400, "Enter a valid guess.");
         const { points } = scoreOnlineGuess(mode, answer, body.guess);
-        completeRaceQuestion(player, { guess: body.guess, points }, now);
+        completeRaceQuestion(room, player, { guess: body.guess, points }, now);
       }
     }
   }
@@ -665,9 +724,10 @@ function tickRace(room, now) {
   let changed = false;
   let eliminated = false;
   for (const player of racePlayers(room)) {
+    if (tickCounter(player, now)) changed = true;
     const { deadline } = player.run;
     if (deadline !== undefined && now >= deadline && !hyperDemon.settle(player, deadline)) {
-      completeRaceQuestion(player, { points: 0, timedOut: true }, deadline);
+      completeRaceQuestion(room, player, { points: 0, timedOut: true }, deadline);
       changed = true;
     }
     if (player.lives === 0 || hyperDemon.settle(player, now)) eliminated = true;
@@ -682,7 +742,8 @@ function tickRace(room, now) {
 
 function nextDeadline(room) {
   if (room.phase === "race") return Math.min(room.race.deadline ?? Infinity, ...racePlayers(room).flatMap(player =>
-    [player.run.deadline ?? Infinity, player.hyper ? hyperDemon.deadline(player.hyper) : Infinity]));
+    [player.run.deadline ?? Infinity, player.hyper ? hyperDemon.deadline(player.hyper) : Infinity,
+      player.counter?.incoming?.deadline ?? Infinity, player.counter?.paralyzedUntil || Infinity]));
   return Math.min(room.round?.deadline ?? Infinity, ...room.players
     .filter(player => player.hyper && !player.departed && player.lives !== 0)
     .map(player => hyperDemon.deadline(player.hyper)));
@@ -777,9 +838,12 @@ function startGame(room) {
   const survival = room.settings.modifiers?.includes("hyper-demon");
   const spam = room.settings.modifiers?.includes("spam");
   const individual = survival || spam;
+  const counterattack = individual && room.settings.modifiers?.includes("counterattack");
   room.players.forEach(member => {
     member.hyper = survival && !member.departed ? hyperDemon.create() : undefined;
     member.run = individual && !member.departed ? { index: 0, phase: "preparing" } : undefined;
+    member.counter = counterattack && !member.departed
+      ? { streak: 0, immuneUntil: 0, paralyzedUntil: 0, cooldownUntil: 0 } : undefined;
     member.score = member.hyper?.balance ?? 0;
     member.lives = member.departed ? 0 : survival ? 1 : spam || (room.matchMode ?? room.mode) === "gartic" ? null : room.settings.lives || null;
   });
@@ -797,12 +861,13 @@ function startGame(room) {
 }
 
 function act(room, player, body) {
-  tick(room);
+  const now = Date.now();
+  tick(room, now);
   if ((["lock", "lobby", "modes", "setup", "mode", "clue", "race-clue", "again", "end", "kick"].includes(body.action) ||
       (body.action === "next" && room.phase !== "race")) && player.id !== room.host) {
     problem(403, "Only the host can do that.");
   }
-  if (room.phase === "race" && ["race-clue", "guess", "skip", "next", "spectate"].includes(body.action)) return raceAction(room, player, body);
+  if (room.phase === "race" && ["race-clue", "guess", "skip", "next", "spectate"].includes(body.action)) return raceAction(room, player, body, now);
   switch (body.action) {
     case "name":
       requirePhase(room, "lobby");
@@ -825,10 +890,12 @@ function act(room, player, body) {
       requirePhase(room, "setup");
       requireMode(room, room.mode);
       const modifiers = room.mode === "marathon" ? body.modifiers ?? [] : [];
-      if (!Array.isArray(modifiers) || modifiers.some(modifier => !["hyper-demon", "spam"].includes(modifier))) problem(400, "Choose available Marathon modifiers.");
+      if (!Array.isArray(modifiers) || modifiers.some(modifier => !["hyper-demon", "spam", "counterattack"].includes(modifier))) problem(400, "Choose available Marathon modifiers.");
       const spam = modifiers.includes("spam");
-      if (spam && modifiers.includes("hyper-demon")) problem(400, "Choose either Spam Mode or Hyper Demon.");
-      const individual = modifiers.length > 0;
+      const survival = modifiers.includes("hyper-demon");
+      if (spam && survival) problem(400, "Choose either Spam Mode or Hyper Demon.");
+      const individual = spam || survival;
+      if (modifiers.includes("counterattack") && !individual) problem(400, "Counterattack requires Spam Mode or Hyper Demon.");
       const rounds = individual ? 0 : body.rounds;
       const lives = individual && !integer(body.lives) ? room.settings?.lives ?? 3 : body.lives;
       const turnSeconds = spam ? room.settings?.turnSeconds ?? 60 : body.turnSeconds ?? 60;

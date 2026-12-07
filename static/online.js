@@ -35,7 +35,8 @@
   ]);
   let lastEmote = -Infinity;
   const answerFields = ["classicAnswer", "shinyAnswer", "questionAnswer", "nameAnswer", "submitAnswer", "skipRound"];
-  let hyperDisplayTimer;
+  let hudDisplayTimer;
+  let lightningFrame;
   const isHost = () => Boolean(room && room.host === room.me);
   const canDoodle = () => isHost() && room.players.filter(player => !player.departed).length >= 3;
   const currentScreen = () => document.querySelector(".screen.active")?.id;
@@ -186,12 +187,186 @@
     clockDisplay = setInterval(draw, 200);
   }
 
+  function lightningNoise(position, seed) {
+    const cell = Math.floor(position);
+    const blend = position - cell;
+    const sample = index => {
+      const hash = Math.imul(index + seed, 0x45d9f3b);
+      return ((hash ^ hash >>> 16) & 1023) / 511.5 - 1;
+    };
+    const start = sample(cell);
+    return start + (sample(cell + 1) - start) * blend * blend * (3 - 2 * blend);
+  }
+
+  function drawCounterLightning(time) {
+    const canvas = $("counterLightning");
+    const ctx = canvas.getContext("2d");
+    const width = canvas.clientWidth, height = canvas.clientHeight;
+    if (!ctx || width < 2 || height < 2) return;
+    const scale = Math.min(window.devicePixelRatio || 1, 1.75);
+    const pixelWidth = Math.round(width * scale), pixelHeight = Math.round(height * scale);
+    if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+      canvas.width = pixelWidth;
+      canvas.height = pixelHeight;
+    }
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    ctx.lineJoin = ctx.lineCap = "round";
+
+    const edge = Math.min(20, Math.max(8, Math.min(width, height) * .035));
+    const corners = [[edge, edge], [width - edge, edge], [width - edge, height - edge], [edge, height - edge]];
+    const perimeter = 2 * (width + height - 4 * edge);
+    const seconds = time / 1000;
+    let travelled = 0;
+    for (let side = 0; side < corners.length; side++) {
+      const [x, y] = corners[side];
+      const [endX, endY] = corners[(side + 1) % corners.length];
+      const length = Math.hypot(endX - x, endY - y);
+      if (length < 1) continue;
+      const dx = (endX - x) / length, dy = (endY - y) / length;
+      const seed = 271 * (side + 1);
+      const point = (distance, depth) => [x + dx * distance - dy * depth, y + dy * distance + dx * depth];
+      const pulse = distance => {
+        const cycle = perimeter / 2;
+        const position = (travelled + distance - seconds * perimeter * .43 + perimeter * .18) % cycle;
+        const phase = (position + cycle) % cycle;
+        return Math.exp(-Math.pow(Math.min(phase, cycle - phase) / Math.min(90, cycle * .16), 2));
+      };
+
+      const points = [];
+      const segments = Math.max(8, Math.ceil(length / 7));
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      for (let index = 0; index <= segments; index++) {
+        const distance = length * index / segments;
+        const taper = Math.min(1, distance / 38, (length - distance) / 38);
+        const large = lightningNoise(distance / 29 - seconds * 3.1, seed);
+        const fine = lightningNoise(distance / 5 + seconds * 8, seed + 173);
+        const depth = taper * (large * edge * 1.03 + fine * 4);
+        points.push({ distance, depth });
+        ctx.lineTo(...point(distance, depth));
+      }
+
+      const core = ctx.createLinearGradient(x, y, endX, endY);
+      const glow = ctx.createLinearGradient(x, y, endX, endY);
+      for (let index = 0; index <= 18; index++) {
+        const fraction = index / 18;
+        const intensity = pulse(length * fraction);
+        core.addColorStop(fraction, `rgb(${Math.round(105 + intensity * 150)} ${Math.round(185 + intensity * 70)} 255 / ${.57 + intensity * .43})`);
+        glow.addColorStop(fraction, `rgb(45 147 255 / ${.12 + intensity * .31})`);
+      }
+      ctx.lineWidth = 6.5;
+      ctx.strokeStyle = glow;
+      ctx.stroke();
+      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = core;
+      ctx.stroke();
+
+      // Branches drift from the main arc and brighten as each pulse reaches their root.
+      for (let fork = 1; fork <= 3; fork++) {
+        const drift = Math.sin(seconds * (1.25 + fork * .18) + side + fork) * .075;
+        const root = points[Math.round(segments * (fork / 4 + drift))];
+        const reach = Math.min(length / 5, 42 + fork * 12);
+        const direction = fork === 2 ? -1 : 1;
+        const intensity = pulse(root.distance);
+        ctx.beginPath();
+        ctx.moveTo(...point(root.distance, root.depth));
+        for (let step = 1; step <= 9; step++) {
+          const fraction = step / 9;
+          const distance = root.distance + direction * reach * fraction;
+          const drift = lightningNoise(fraction * 8 - seconds * 4, seed + fork * 97) * 7;
+          const depth = root.depth + fraction * (edge * (1 + fork * .33) + drift);
+          ctx.lineTo(...point(distance, depth));
+        }
+        ctx.lineWidth = 3.1;
+        ctx.strokeStyle = `rgb(39 132 255 / ${.09 + intensity * .26})`;
+        ctx.stroke();
+        ctx.lineWidth = .8;
+        ctx.strokeStyle = `rgb(142 210 255 / ${.26 + intensity * .65})`;
+        ctx.stroke();
+      }
+      travelled += length;
+    }
+  }
+
+  function setCounterEffect(state) {
+    const effect = $("counterEffect");
+    if (effect.dataset.state === state) return;
+    effect.dataset.state = state;
+    cancelAnimationFrame(lightningFrame);
+    if (state !== "paralyzed") return;
+    let lastDraw = -Infinity;
+    const animate = now => {
+      if (now - lastDraw >= 1000 / 36) {
+        drawCounterLightning(reducedMotion.matches ? 0 : now);
+        lastDraw = now;
+      }
+      if (!reducedMotion.matches) lightningFrame = requestAnimationFrame(animate);
+    };
+    lightningFrame = requestAnimationFrame(animate);
+  }
+
+  window.addEventListener("resize", () => {
+    if (reducedMotion.matches && $("counterEffect").dataset.state === "paralyzed") drawCounterLightning(0);
+  });
+  reducedMotion.addEventListener("change", () => {
+    if ($("counterEffect").dataset.state !== "paralyzed") return;
+    $("counterEffect").dataset.state = "";
+    setCounterEffect("paralyzed");
+  });
+
+  function updateCounterHud() {
+    const notice = $("counterNotice");
+    const me = room?.race && room.players.find(player => player.id === room.me);
+    const counter = me?.counter;
+    const now = Date.now() - (game?.hyperClockOffset ?? 0);
+    const playerName = id => room.players.find(player => player.id === id)?.name ?? "a rival";
+    const seconds = until => Math.ceil((until - now) / 1000);
+    const incomingAttack = now < counter?.incoming?.deadline;
+    const paralysis = now < counter?.paralyzedUntil;
+    setCounterEffect(incomingAttack ? "incoming" : paralysis ? "paralyzed" : "");
+    let message = "";
+    if (incomingAttack) {
+      message = "Incoming attack.";
+    } else if (paralysis) {
+      message = "Paralyzed. Answers earn half points until the countdown ends.";
+    } else if (now < counter?.blockedUntil) {
+      message = "You blocked the attack!";
+    }
+    if (notice.textContent !== message) notice.textContent = message;
+    notice.classList.toggle("hide", !message);
+    notice.classList.toggle("visually-hidden", incomingAttack);
+
+    if (!room?.race) return;
+    for (const element of $("hud").querySelectorAll("[data-counter-player]")) {
+      const player = game?.players[element.dataset.counterPlayer];
+      const status = player?.counter;
+      if (!status) continue;
+      const incoming = status.incoming && now < status.incoming.deadline;
+      const paralyzed = now < status.paralyzedUntil;
+      const labels = [];
+      if (incoming) {
+        const label = player.id === room.me
+          ? "Block in" : `Incoming from ${playerName(status.incoming.from)} ·`;
+        labels.push(`${label} ${seconds(status.incoming.deadline)}s`);
+      }
+      else if (paralyzed) labels.push(`Paralyzed · ${seconds(status.paralyzedUntil)}s`);
+      else if (now < status.blockedUntil) labels.push("Blocked");
+      else if (now < status.immuneUntil) labels.push(`Protected · ${seconds(status.immuneUntil)}s`);
+      if (now < status.cooldownUntil) labels.push(`Attacked ${playerName(status.lastTarget)} · cooldown ${seconds(status.cooldownUntil)}s`);
+      else if (!paralyzed) labels.push(`Attack streak ${status.streak}/3`);
+      const label = labels.join(" · ");
+      if (element.textContent !== label) element.textContent = label;
+      element.dataset.threat = Boolean(incoming || paralyzed);
+    }
+  }
+
   function disconnect(message, preserveSeat = false) {
     roomEpoch += 1;
     clearTimeout(deadlineTimer);
     clearTimeout(seatExpiryTimer);
-    clearInterval(hyperDisplayTimer);
-    hyperDisplayTimer = undefined;
+    clearInterval(hudDisplayTimer);
+    hudDisplayTimer = undefined;
     if (!preserveSeat) saveRoomSession(null);
     updateClock();
     doodle.reset();
@@ -204,6 +379,7 @@
     previousLinks.forEach(link => { clearTimeout(link.timer); link.pipe.close(); });
     previousPeer?.destroy();
     seat = room = game = shownPhase = shownRound = preparing = undefined;
+    updateCounterHud();
     $("spectatorControls").classList.add("hide");
     sending = false;
     $("enterOnline").disabled = false;
@@ -217,7 +393,7 @@
 
   function receive(state) {
     if (!state || (room && state.revision <= room.revision)) return;
-    if (state.phase === "closed") return disconnect("The host closed the room.");
+    if (state.phase === "closed") return disconnect(isHost() ? "You closed the room." : "The host closed the room.");
     const joining = !room;
     const changed = shownPhase !== state.phase;
     const newSequence = room?.sequence !== state.sequence;
@@ -225,11 +401,15 @@
     room = state;
     shownPhase = state.phase;
     if (state.serverNow !== undefined && state.phase !== "finished") {
-      hyperDisplayTimer ??= setInterval(updateSurvivalHud, 150);
+      hudDisplayTimer ??= setInterval(() => {
+        updateSurvivalHud();
+        updateCounterHud();
+      }, 150);
     } else {
-      clearInterval(hyperDisplayTimer);
-      hyperDisplayTimer = undefined;
+      clearInterval(hudDisplayTimer);
+      hudDisplayTimer = undefined;
     }
+    if (!state.race) updateCounterHud();
     if (newSequence) {
       doodle.reset();
       for (const id of ["quizLayout", "doodlePanel", "feedback", "nextRound"]) $(id).classList.add("hide");
@@ -591,7 +771,7 @@
   }
 
   function acceptConnection(connection) {
-    if (!authority || connection.label !== "pokedex-room-v13") {
+    if (!authority || connection.label !== "pokedex-room-v14") {
       connection.close();
       return;
     }
@@ -682,7 +862,7 @@
         if (error.type === "peer-unavailable") fail("Room not found. Check the code and try again.");
         else fail("Could not connect to the room. Try again.");
       });
-    const connection = peer.connect(Peer.roomId(code), { label: "pokedex-room-v13", reliable: true });
+    const connection = peer.connect(Peer.roomId(code), { label: "pokedex-room-v14", reliable: true });
       if (!connection) throw new Error("Could not start the connection. Try again.");
       return Peer.transport(connection, handlers);
     }, () => {
@@ -1220,7 +1400,8 @@
           ${result.lostLife && result.points === 0 ? "" : `<span class="result-points">+${result.points} pts</span>`}
           ${result.lostLife ? '<span class="result-life">-1 life</span>' : ""}</div>
           ${result.skipped ? "<p>Skipped this round.</p>" : result.timedOut ? "<p>Time ran out.</p>" : room.mode === "shiny" ? `<p>Picked colour ${colourSwatch(safeColour(guess))}</p>`
-            : `<p>Guess: ${escapeHtml(String(guessLabel))}</p>`}</li>`;
+            : `<p>Guess: ${escapeHtml(String(guessLabel))}</p>`}
+          ${result.paralyzed ? "<p>Paralysis halved the points for this answer.</p>" : ""}</li>`;
       }).join("")}</ul></div>`;
     $("feedback").classList.remove("hide");
   }
@@ -1292,7 +1473,7 @@
   async function leave() {
     const message = isHost() ? "Close the room for everyone?" : "Leave this room?";
     if (!window.confirm(message)) return;
-    if (await action("leave")) disconnect("You left the room.");
+    if (await action("leave") && seat) disconnect("You left the room.");
   }
 
   function leaveGame() {
@@ -1328,6 +1509,7 @@
   $("startOnline").addEventListener("click", startWithProfiles);
   $("leaveOnline").addEventListener("click", leave);
   $("leaveOnlineResult").addEventListener("click", leave);
+  $("leaveRoomHeader").addEventListener("click", leave);
   $("leaderboardButton").addEventListener("click", event => {
     if (!seat) return;
     event.stopPropagation();
@@ -1344,7 +1526,7 @@
   });
 
   window.OnlineGame = {
-    active: () => Boolean(seat), isHost, canDoodle, leaveGame, submit, showQuestionControls, avatarMarkup,
+    active: () => Boolean(seat), isHost, canDoodle, leaveGame, submit, showQuestionControls, avatarMarkup, updateCounterHud,
     skip: () => game?.onlineCanAnswer && action("skip", { sequence: room.sequence }),
     setup: () => {
       const weights = room?.matchMode === "marathon" ? readMarathonWeights() : undefined;

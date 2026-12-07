@@ -279,6 +279,28 @@
     #marathonModifiers p { margin: .35rem 0 0; color: var(--muted); }
     #marathonModifiers p + label, #spamMinutesField { margin-top: 12px; }
     #spamMinutesField { max-width: 180px; }
+    #counterattackField { margin-top: 12px; }
+    #counterNotice { margin: 0 0 12px; }
+    .counter-state { display: block; margin-top: 4px; color: var(--muted); }
+    .counter-state[data-threat="true"] { color: var(--ink); font-weight: 700; }
+    .counter-effect {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 18;
+      overflow: hidden;
+      pointer-events: none;
+    }
+    .counter-effect[data-state="incoming"] {
+      display: block;
+      box-shadow: inset 0 0 0 3px rgb(255 55 82 / .65), inset 0 0 clamp(24px, 7vmin, 68px) 8px rgb(220 15 44 / .6);
+    }
+    .counter-effect[data-state="paralyzed"] {
+      display: block;
+      box-shadow: inset 0 0 30px 2px rgb(45 111 255 / .38);
+    }
+    .counter-effect canvas { display: none; width: 100%; height: 100%; }
+    .counter-effect[data-state="paralyzed"] canvas { display: block; }
     #marathonSetup p { margin: 0 0 12px; }
     .marathon-tools { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
     #marathonWeights { grid-template-columns: repeat(auto-fit, minmax(min(100%, 235px), 1fr)); gap: 8px; }
@@ -930,6 +952,7 @@
       padding: 18px;
     }
 
+    .header-actions { display: flex; flex-wrap: wrap; gap: 8px; }
     .hide { display: none !important; }
     .visually-hidden {
       position: absolute;
@@ -961,7 +984,6 @@
 
       #themeToggle { top: 14px; right: 8px; }
       #rainToggle { top: 14px; right: 60px; }
-      #homeBtn { justify-self: start; }
       h1 { font-size: clamp(1.6rem, 8.3vw, 2rem); margin: 9px 0 0 8px; }
       h2 { font-size: 1.35rem; }
       p { line-height: 1.4; }
@@ -1132,12 +1154,16 @@
   </div>
 
   <div class="pokemon-rain" id="pokemonRain" aria-hidden="true"></div>
+  <div class="counter-effect" id="counterEffect" aria-hidden="true"><canvas id="counterLightning"></canvas></div>
   <button type="button" id="rainToggle" aria-label="Falling Pokémon" title="Falling Pokémon" aria-pressed="true"></button>
   <button type="button" id="themeToggle" aria-label="Dark mode" aria-pressed="false"></button>
   <main class="app">
     <header>
       <h1>Pokedex Guesser</h1>
-      <button class="ghost hide" id="homeBtn">Main menu</button>
+      <div class="header-actions hide" id="headerActions">
+        <button class="ghost hide" id="homeBtn">Main menu</button>
+        <button class="ghost hide" id="leaveRoomHeader">Leave room</button>
+      </div>
     </header>
 
     <section class="screen active" id="menuScreen">
@@ -1287,6 +1313,10 @@
             <label for="spamMinutes">Match length (minutes)</label>
             <input id="spamMinutes" type="number" inputmode="decimal" min="0.01" max="1440" step="any" value="2" disabled required>
           </div>
+          <div class="hide" id="counterattackField">
+            <label><input type="checkbox" id="counterattack" value="counterattack" disabled> Counterattack</label>
+            <p>Three good answers in a row send an attack to the highest-scoring available rival. They have 10 seconds to block it, or they will be paralyzed.</p>
+          </div>
         </fieldset>
         <button class="primary" type="submit" style="margin-top:14px">Start game</button>
       </form>
@@ -1385,6 +1415,7 @@
         <p class="turn-status" id="turnStatus" role="status"></p>
         <strong class="hide" id="roundTimer" aria-label="Time remaining"></strong>
       </div>
+      <p class="card hide" id="counterNotice" role="status"></p>
       <div class="hud" id="hud"></div>
       <div class="field hide" id="spectatorControls">
         <label for="spectatorPlayer">Spectate a player</label>
@@ -3032,7 +3063,11 @@
         $("doodlePanel").classList.add("hide");
         $("quizLayout").classList.remove("hide");
       }
-      $("homeBtn").classList.toggle("hide", id !== "gameScreen" || (online && !window.OnlineGame.isHost()));
+      const showHome = id === "gameScreen" && (!online || window.OnlineGame.isHost());
+      const showLeaveRoom = online && !["lobbyScreen", "gameOverScreen"].includes(id);
+      $("homeBtn").classList.toggle("hide", !showHome);
+      $("leaveRoomHeader").classList.toggle("hide", !showLeaveRoom);
+      $("headerActions").classList.toggle("hide", !showHome && !showLeaveRoom);
       $("quitGame").classList.toggle("hide", Boolean(online));
       updatePokemonRain();
       window.scrollTo(0, 0);
@@ -3552,16 +3587,21 @@
 
     function readMarathonModifiers() {
       const field = $("marathonModifiers");
-      return field.disabled ? [] : [...field.querySelectorAll("input:checked")].map(input => input.value);
+      return field.disabled ? [] : [...field.querySelectorAll('input[type="checkbox"]:checked:not(:disabled)')].map(input => input.value);
     }
 
     function updateMarathonModifiers() {
       const modifiers = readMarathonModifiers();
       const spam = modifiers.includes("spam");
-      const hideTurnTime = spam || !window.OnlineGame?.active();
+      const individual = spam || modifiers.includes("hyper-demon");
+      const online = window.OnlineGame?.active();
+      const hideTurnTime = spam || !online;
+      const counter = $("counterattack");
+      counter.disabled = !online || !individual;
+      if (counter.disabled) counter.checked = false;
       for (const id of ["startingLives", "roundLimit"]) {
-        $(`${id}Field`).classList.toggle("hide", modifiers.length > 0);
-        $(id).disabled = modifiers.length > 0;
+        $(`${id}Field`).classList.toggle("hide", individual);
+        $(id).disabled = individual;
       }
       $("spamMinutesField").classList.toggle("hide", !spam);
       $("spamMinutes").disabled = !spam;
@@ -3576,6 +3616,7 @@
       const modifierField = $("marathonModifiers");
       modifierField.disabled = field.disabled || (!online && players !== 1);
       modifierField.classList.toggle("hide", modifierField.disabled);
+      $("counterattackField").classList.toggle("hide", !online || field.disabled);
       for (const input of modifierField.querySelectorAll('input[type="checkbox"]')) input.checked = modifiers.includes(input.value);
       if (spamMinutes !== undefined) $("spamMinutes").value = spamMinutes;
       updateMarathonModifiers();
@@ -3800,10 +3841,12 @@
           <strong${player.hyper ? ` data-survival-points="${index}"` : ""}>${player.score} pts</strong>
           ${player.hyper ? `<small class="survival-time" data-survival-time="${index}" role="timer" aria-label="Time elapsed">0:00</small>` : ""}
           ${player.hyper && !eliminated ? `<p class="player-state" data-survival-rate="${index}"></p>` : ""}
+          ${player.counter ? `<small class="counter-state" data-counter-player="${index}"></small>` : ""}
           ${playerState ? `<p class="player-state">${playerState}</p>` : ""}
         </div>`;
       }).join("");
       updateSurvivalHud();
+      window.OnlineGame?.updateCounterHud();
     }
 
     function updateSurvivalHud(now = Date.now() - (game?.hyperClockOffset ?? 0)) {
@@ -5150,10 +5193,9 @@
     $("skipRound").addEventListener("click", skipRound);
     $("marathonModifiers").addEventListener("change", event => {
       if (event.target.type !== "checkbox") return;
-      if (event.target.checked) {
-        for (const input of event.currentTarget.querySelectorAll('input[type="checkbox"]:checked')) {
-          if (input !== event.target) input.checked = false;
-        }
+      if (event.target.checked && ["spam", "hyper-demon"].includes(event.target.value)) {
+        const other = event.target.value === "spam" ? "hyper-demon" : "spam";
+        event.currentTarget.querySelector(`input[value="${other}"]`).checked = false;
       }
       updateMarathonModifiers();
       updateMarathonOdds();
@@ -5232,9 +5274,9 @@
   <div class="emote-stream" id="emoteStream" aria-live="polite"></div>
   <details class="room-emotes hide" id="roomEmotes"><summary>Emotes</summary><div id="emoteOptions" class="emote-options"></div></details>
   <script src="./static/invite-qr.js"></script>
-  <script src="./static/online-room.js?v=27"></script>
+  <script src="./static/online-room.js?v=29"></script>
   <script src="./static/online-webrtc.js"></script>
   <script src="./static/online-doodle.js?v=8"></script>
-  <script src="./static/online.js?v=29"></script>
+  <script src="./static/online.js?v=32"></script>
 </body>
 </html>
