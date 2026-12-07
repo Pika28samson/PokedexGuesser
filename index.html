@@ -2610,7 +2610,7 @@
   </script>
   <script src="./static/online-score.js"></script>
   <script>
-    const { rgbToOklab, colourDistance, shinyPoints, questionScore, scoreDiff } = window.PokedexScoring;
+    const { shinyPoints, questionScore, scoreDiff } = window.PokedexScoring;
     const API = "https://pokeapi.co/api/v2";
     const SPRITE_ROOT = "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/";
     const CACHE_KEY = "pokedex-guesser-cache-v5";
@@ -3546,59 +3546,126 @@
 
     function primaryPixelPair(regular, shiny) {
       const { data, width, height } = regular;
-      const histogram = new Map();
-      for (let i = 0; i < data.length; i += 4) {
-        const [r, g, b, alpha] = data.subarray(i, i + 4);
-        if (alpha < 192) continue;
-        const key = ((r >> 5) << 6) | ((g >> 5) << 3) | (b >> 5);
-        const bin = histogram.get(key) || { count: 0, r: 0, g: 0, b: 0 };
-        bin.count++;
-        bin.r += r;
-        bin.g += g;
-        bin.b += b;
-        histogram.set(key, bin);
-      }
-      const swatches = [...histogram.values()].map(({ count, r, g, b }) => {
-        const rgb = [r, g, b].map(total => Math.round(total / count));
-        const lab = rgbToOklab(rgb);
-        // Downweight very dark outlines while retaining dark artwork as a valid answer.
-        return { rgb, lab, weight: count * (lab[0] < .2 ? .6 : 1) };
-      });
-      let primary;
-      let strongest = 0;
-      for (const swatch of swatches) {
-        const coverage = swatches.reduce((sum, neighbour) => {
-          const distance = colourDistance(swatch.lab, neighbour.lab);
-          return sum + neighbour.weight * Math.max(0, 1 - distance / .12);
-        }, 0);
-        if (coverage > strongest) {
-          primary = swatch;
-          strongest = coverage;
+      const tolerance = 22;
+      const overlapWidth = Math.min(width, shiny.width);
+      const overlapHeight = Math.min(height, shiny.height);
+
+      // Summarise small blocks so a radius check can skip whole patches of similar colour.
+      function makeBlock(left, top, right, bottom) {
+        const low = [255, 255, 255];
+        const high = [0, 0, 0];
+        let opaque = 0;
+        let children;
+        if (right - left > 8 || bottom - top > 8) {
+          const xs = right - left > 8 ? [left, Math.floor((left + right) / 2), right] : [left, right];
+          const ys = bottom - top > 8 ? [top, Math.floor((top + bottom) / 2), bottom] : [top, bottom];
+          children = [];
+          for (let y = 1; y < ys.length; y++) {
+            for (let x = 1; x < xs.length; x++) {
+              const child = makeBlock(xs[x - 1], ys[y - 1], xs[x], ys[y]);
+              children.push(child);
+              if (!child.opaque) continue;
+              opaque += child.opaque;
+              for (let channel = 0; channel < 3; channel++) {
+                low[channel] = Math.min(low[channel], child.low[channel]);
+                high[channel] = Math.max(high[channel], child.high[channel]);
+              }
+            }
+          }
+        } else {
+          for (let y = top; y < bottom; y++) {
+            for (let x = left; x < right; x++) {
+              const i = (y * width + x) * 4;
+              if (data[i + 3] < 192) continue;
+              opaque++;
+              for (let channel = 0; channel < 3; channel++) {
+                low[channel] = Math.min(low[channel], data[i + channel]);
+                high[channel] = Math.max(high[channel], data[i + channel]);
+              }
+            }
+          }
         }
+        return { left, top, right, bottom, low, high, opaque, children };
       }
-      if (!primary) return null;
+
+      const root = makeBlock(0, 0, width, height);
       let best;
-      let closest = Infinity;
+      let largest = 0;
       let nearestCentre = Infinity;
-      for (let y = 0; y < Math.min(height, shiny.height); y++) {
-        for (let x = 0; x < Math.min(width, shiny.width); x++) {
-          const normalIndex = (y * width + x) * 4;
-          const shinyIndex = (y * shiny.width + x) * 4;
-          if (data[normalIndex + 3] < 192 || shiny.data[shinyIndex + 3] < 192) continue;
-          const distance = primary.rgb.reduce((sum, colour, channel) => sum + (colour - data[normalIndex + channel]) ** 2, 0);
-          const centre = ((x + .5) / width - .5) ** 2 + ((y + .5) / height - .5) ** 2;
-          if (distance > closest || (distance === closest && centre >= nearestCentre)) continue;
-          closest = distance;
-          nearestCentre = centre;
-          best = { x, y, normalIndex, shinyIndex };
+
+      function consider(x, y) {
+        const normalIndex = (y * width + x) * 4;
+        const shinyIndex = (y * shiny.width + x) * 4;
+        if (data[normalIndex + 3] < 192 || shiny.data[shinyIndex + 3] < 192) return;
+        let radius = Math.min(x + 1, y + 1, width - x, height - y) ** 2;
+        if (radius < largest) return;
+        const centre = ((x + .5) / width - .5) ** 2 + ((y + .5) / height - .5) ** 2;
+        if (radius === largest && centre >= nearestCentre) return;
+        const r = data[normalIndex], g = data[normalIndex + 1], b = data[normalIndex + 2];
+        const matches = i => data[i + 3] >= 192 &&
+          Math.abs(data[i] - r) <= tolerance && Math.abs(data[i + 1] - g) <= tolerance &&
+          Math.abs(data[i + 2] - b) <= tolerance;
+
+        // A few probes cheaply reject pixels that cannot beat the current circle.
+        const probe = Math.ceil(Math.sqrt(largest)) - 1;
+        if (probe > 0) {
+          const horizontal = 4 * probe, vertical = 4 * probe * width;
+          if (!matches(normalIndex - horizontal) || !matches(normalIndex + horizontal) ||
+              !matches(normalIndex - vertical) || !matches(normalIndex + vertical)) return;
         }
+
+        function findBoundary(block) {
+          const dx = Math.max(block.left - x, x - block.right + 1, 0);
+          const dy = Math.max(block.top - y, y - block.bottom + 1, 0);
+          const distance = dx * dx + dy * dy;
+          if (distance >= radius || radius < largest) return;
+          const { low, high, opaque } = block;
+          if (!opaque || r < low[0] - tolerance || r > high[0] + tolerance ||
+              g < low[1] - tolerance || g > high[1] + tolerance ||
+              b < low[2] - tolerance || b > high[2] + tolerance) {
+            radius = distance;
+            return;
+          }
+          if (opaque === (block.right - block.left) * (block.bottom - block.top) &&
+              low[0] >= r - tolerance && high[0] <= r + tolerance &&
+              low[1] >= g - tolerance && high[1] <= g + tolerance &&
+              low[2] >= b - tolerance && high[2] <= b + tolerance) return;
+          if (block.children) {
+            for (const child of block.children) findBoundary(child);
+            return;
+          }
+          for (let py = block.top; py < block.bottom; py++) {
+            for (let px = block.left; px < block.right; px++) {
+              const d = (x - px) ** 2 + (y - py) ** 2;
+              if (d < radius && !matches((py * width + px) * 4)) radius = d;
+            }
+          }
+        }
+
+        findBoundary(root);
+        if (radius < largest || (radius === largest && centre >= nearestCentre)) return;
+        best = { x, y, normalIndex, shinyIndex };
+        largest = radius;
+        nearestCentre = centre;
+      }
+
+      // Seed the comparison across the picture before refining at full resolution.
+      const stride = Math.max(1, Math.floor(Math.min(overlapWidth, overlapHeight) / 24));
+      if (stride > 1) {
+        for (let y = Math.floor(stride / 2); y < overlapHeight; y += stride) {
+          for (let x = Math.floor(stride / 2); x < overlapWidth; x += stride) consider(x, y);
+        }
+      }
+      for (let y = 0; y < overlapHeight; y++) {
+        for (let x = 0; x < overlapWidth; x++) consider(x, y);
       }
       if (!best) return null;
+      const { normalIndex, shinyIndex } = best;
       const hex = (pixels, index) => "#" + Array.from(pixels.subarray(index, index + 3),
         channel => channel.toString(16).padStart(2, "0")).join("");
       const marker = (w, h) => ({ x: (best.x + .5) / w, y: (best.y + .5) / h, aspect: w / h });
       return {
-        regularColour: hex(data, best.normalIndex), shinyColour: hex(shiny.data, best.shinyIndex),
+        regularColour: hex(data, normalIndex), shinyColour: hex(shiny.data, shinyIndex),
         marker: marker(width, height), shinyMarker: marker(shiny.width, shiny.height)
       };
     }
