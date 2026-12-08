@@ -963,67 +963,7 @@
       white-space: nowrap;
     }
 
-    html:has(#gameScreen.active) {
-      overflow: hidden;
-      overscroll-behavior: none;
-    }
-    body:has(#gameScreen.active) {
-      position: fixed;
-      inset: 0;
-      min-height: 0;
-      overflow: hidden;
-    }
-    .app:has(> #gameScreen.active) {
-      display: flex;
-      flex-direction: column;
-      height: var(--game-viewport-height, 100dvh);
-      overflow: hidden;
-    }
-    .app:has(> #gameScreen.active) > header { flex: none; }
-    #gameScreen.active {
-      display: flex;
-      flex: 1;
-      flex-direction: column;
-      min-height: 0;
-    }
-    #gameScreen > :not(.game-workspace) { flex: none; }
-    .game-workspace {
-      display: grid;
-      grid-template: minmax(0, 1fr) / minmax(0, 1fr);
-      align-items: start;
-      flex: 1;
-      min-height: 0;
-    }
-    #gameScreen .game-layout {
-      height: 100%;
-      min-height: 0;
-      grid-template-rows: minmax(0, 1fr);
-    }
-    #gameScreen .prompt {
-      min-height: 0;
-      max-height: 100%;
-      align-items: safe center;
-      overflow-y: auto;
-      overscroll-behavior-y: contain;
-    }
-    #gameScreen :is(.answer-panel, .doodle-panel) {
-      min-height: 0;
-      max-height: 100%;
-      overflow-y: auto;
-      overscroll-behavior-y: contain;
-    }
-    #gameScreen :is(.answer-panel, .doodle-panel):has(.suggestions.active) { overflow: visible; }
-    #gameScreen .answer-panel:has(#feedback:not(.hide)) {
-      display: flex;
-      flex-direction: column;
-    }
-    #gameScreen .answer-panel:has(#feedback:not(.hide)) > :not(#feedback) { flex-shrink: 0; }
-    #gameScreen #feedback {
-      order: 1;
-      min-height: 0;
-      overflow-y: auto;
-      overscroll-behavior-y: contain;
-    }
+    #gameScreen #feedback { order: 1; }
     #gameScreen #classicAnswer .row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     #gameScreen .doodle-panel > .doodle-canvas { width: min(100%, 56svh, 640px); }
     #gameScreen .doodle-panel:has(.doodle-guess) > .doodle-canvas, #gameScreen .doodle-panel > .result-list { order: 1; }
@@ -1260,7 +1200,6 @@
         padding: 6px;
         align-items: safe center;
         overflow: auto;
-        overscroll-behavior-y: contain;
       }
       #gameScreen .prompt > div:not(.sprite-stage) { max-width: 100%; }
       #gameScreen .sprite-stage { width: min(42vw, 22svh, 205px); min-height: 0; }
@@ -1285,7 +1224,6 @@
       #gameScreen .turn-actions { display: flex; position: static; padding: 0; gap: 5px; }
       #gameScreen .turn-actions > button { min-height: 44px; padding: 5px 9px; }
       #gameScreen .turn-actions > .primary { flex: 1; }
-      #gameScreen :is(#quitGame, #feedback) { order: 1; }
       #gameScreen .suggestions {
         position: absolute;
         top: auto;
@@ -1403,6 +1341,7 @@
       <h1>Pokedex Guesser</h1>
       <div class="header-actions hide" id="headerActions">
         <button class="ghost hide" id="homeBtn">Main menu</button>
+        <button class="ghost danger hide" id="quitGame">Quit game</button>
         <button class="ghost hide" id="leaveRoomHeader">Leave room</button>
       </div>
     </header>
@@ -1662,7 +1601,6 @@
         <label for="spectatorPlayer">Spectate a player</label>
         <select id="spectatorPlayer"></select>
       </div>
-      <div class="game-workspace">
       <div class="game-layout" id="quizLayout">
         <div class="card prompt" id="prompt"></div>
         <div class="card answer-panel">
@@ -1707,11 +1645,9 @@
             <button class="ghost hide" id="skipRound">Skip round</button>
             <button id="nextRound" class="primary hide">Next round</button>
           </div>
-          <button class="ghost danger" id="quitGame">Quit game</button>
         </div>
       </div>
       <div class="card doodle-panel hide" id="doodlePanel"></div>
-      </div>
     </section>
 
     <section class="screen" id="gameOverScreen">
@@ -3312,27 +3248,14 @@
       $("homeBtn").classList.toggle("hide", !showHome);
       $("leaveRoomHeader").classList.toggle("hide", !showLeaveRoom);
       $("headerActions").classList.toggle("hide", !showHome && !showLeaveRoom);
-      $("quitGame").classList.toggle("hide", Boolean(online));
+      $("quitGame").classList.toggle("hide", id !== "gameScreen" || Boolean(online));
       updatePokemonRain();
       window.scrollTo(0, 0);
-      fitGameViewport();
       if (id === "scoresScreen") renderBestScores();
       if (id === "modesScreen") $("leaderboardButton").classList.toggle("hide", !online && Number($("playerMode").value) === 1);
       if (id === "leaderboardScreen") renderLeaderboard();
       if (id === "dexScreen") renderDex();
     }
-
-    function fitGameViewport() {
-      const root = document.documentElement;
-      const height = window.visualViewport?.height;
-      if ($("gameScreen").classList.contains("active") && height) {
-        root.style.setProperty("--game-viewport-height", `${height}px`);
-      } else {
-        root.style.removeProperty("--game-viewport-height");
-      }
-    }
-
-    window.visualViewport?.addEventListener("resize", fitGameViewport);
 
     function resetCompactGameScroll() {
       if (compactGameScreen.matches) window.scrollTo(0, 0);
