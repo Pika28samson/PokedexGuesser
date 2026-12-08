@@ -43,13 +43,21 @@ function playerName(value) {
   return value.trim();
 }
 
+function lobbyNameKey(name) {
+  return name.normalize("NFC").toLowerCase();
+}
+
 function isAvatar(value) {
   if (typeof value !== "string" || value.length > 32768 || !/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(value)) return false;
   return value.startsWith("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABA");
 }
 
-function setProfile(player, body) {
+function setProfile(room, player, body) {
   const name = playerName(body.name);
+  if (room.players.some(member => member !== player && !member.kicked &&
+      lobbyNameKey(member.name) === lobbyNameKey(name))) {
+    problem(409, "That username belongs to another seat in this room.");
+  }
   if (body.avatar !== undefined && body.avatar !== null && !isAvatar(body.avatar)) {
     problem(400, "The drawing could not be saved.");
   }
@@ -62,12 +70,48 @@ function touch(room) {
 }
 
 function join(room, name) {
+  name = playerName(name);
+  if (room.phase === "closed") problem(410, "The host closed the room.");
+  const key = lobbyNameKey(name);
+  const previous = room.players.find(player => !player.kicked && lobbyNameKey(player.name) === key);
+  if (previous && !previous.departed && previous.rejoinUntil === undefined) {
+    problem(409, "That username is already in use in this room.");
+  }
+  if (!previous) requirePhase(room, "lobby");
+  if (previous && !previous.departed) return reclaimSeat(room, previous);
   if (room.players.filter(player => !player.departed).length >= maxPlayers) problem(409, "This room is full.");
+  if (previous) return reclaimSeat(room, previous);
   const player = {
     id: randomHex(8), token: randomHex(24),
     name, seen: Date.now(), departed: false, score: 0, wins: 0, total: 0, lives: 0
   };
   room.players.push(player);
+  touch(room);
+  return player;
+}
+
+function reclaimSeat(room, player, now = Date.now()) {
+  if (player.departed) {
+    player.departed = false;
+    player.lives = player.departedLives === undefined ? 0 : player.departedLives;
+    delete player.departedLives;
+    if (room.phase === "race") {
+      if (player.hyper && player.lives !== 0) {
+        player.hyper.endedAt = null;
+        hyperDemon.settle(player, now);
+      }
+      if (!player.run || player.run.index < room.race.first) {
+        player.run = { index: room.race.first, phase: "preparing" };
+      }
+      if (player.lives !== 0 && player.run.phase === "preparing") openRaceQuestion(room, player, now);
+    } else if (room.phase === "ranking" && eligible(room, player) &&
+        ![...room.round.gallery.values()].includes(player.id)) {
+      room.round.gallery.set(randomHex(8), player.id);
+    }
+  }
+  delete player.rejoinUntil;
+  player.token = randomHex(24);
+  player.seen = now;
   touch(room);
   return player;
 }
@@ -131,12 +175,15 @@ function nextQuestionPlayer(room, previous) {
 function removePlayer(room, player) {
   if (player.id === room.host) {
     room.phase = "closed";
-  } else if (room.phase === "lobby" && room.number === undefined) {
+  } else if (player.kicked && room.phase === "lobby" && room.number === undefined) {
     room.players = room.players.filter(member => member !== player);
   } else {
+    if (player.departed) return;
     hyperDemon.finish(player, Date.now());
+    player.departedLives = player.lives;
     player.departed = true;
     player.lives = 0;
+    delete player.rejoinUntil;
     if (room.phase === "race") {
       if (!racePlayers(room).length) finishGame(room);
       else pruneRaceClues(room);
@@ -163,8 +210,12 @@ function reserveSeat(room, player, now = Date.now()) {
 
 function resumeSeat(room, token, now = Date.now()) {
   if (typeof token !== "string" || !/^[0-9a-f]{48}$/.test(token) || room.phase === "closed") return;
-  const player = room.players.find(member => member.id !== room.host && !member.departed && member.token === token);
-  if (!player || (player.rejoinUntil !== undefined && player.rejoinUntil <= now)) return;
+  const player = room.players.find(member => member.id !== room.host && !member.kicked && member.token === token);
+  if (!player) return;
+  if (player.departed) {
+    if (room.players.filter(member => !member.departed).length >= maxPlayers) problem(409, "This room is full.");
+    return reclaimSeat(room, player, now);
+  }
   delete player.rejoinUntil;
   player.seen = now;
   touch(room);
@@ -186,6 +237,7 @@ function snapshot(room, player) {
   const result = {
     phase: room.phase, code: room.code, revision: room.revision, host: room.host, me: player.id,
     mode: room.mode, matchMode: room.matchMode ?? room.mode, settings: room.settings, sequence: room.sequence, number: room.number,
+    finishers: room.phase === "finished" ? room.finishers : undefined,
     serverNow: counterActive || room.settings?.modifiers?.includes("hyper-demon") ? Date.now() : undefined,
     players: room.players.map(({ id, name, avatar, score, wins, total, lives, departed, hyper, counter, modeVote }) =>
       ({ id, name, avatar, score, wins, total, lives, departed,
@@ -865,6 +917,7 @@ function tick(room, now = Date.now()) {
 
 function finishGame(room, now = Date.now()) {
   const members = room.players.filter(member => !member.departed);
+  room.finishers = members.map(member => member.id);
   members.forEach(member => hyperDemon.finish(member, now));
   const best = members.slice().sort(hyperDemon.compareResults)[0];
   members.forEach(member => {
@@ -917,6 +970,7 @@ function startGame(room) {
   const individual = survival || spam;
   const counterattack = individual && room.settings.modifiers?.includes("counterattack");
   room.players.forEach(member => {
+    delete member.departedLives;
     member.hyper = survival && !member.departed ? hyperDemon.create() : undefined;
     member.run = individual && !member.departed ? { index: 0, phase: "preparing" } : undefined;
     member.counter = counterattack && !member.departed
@@ -949,11 +1003,11 @@ function act(room, player, body) {
   switch (body.action) {
     case "name":
       requirePhase(room, "lobby");
-      setProfile(player, body);
+      setProfile(room, player, body);
       break;
     case "lock":
       requirePhase(room, "lobby");
-      setProfile(player, body);
+      setProfile(room, player, body);
       for (const member of room.players) delete member.modeVote;
       room.phase = "modes";
       break;
@@ -1107,6 +1161,7 @@ function act(room, player, body) {
       requirePhase(room, "lobby");
       const member = room.players.find(candidate => candidate.id === body.playerId && !candidate.departed);
       if (!member || member.id === room.host) problem(400, "Choose a guest in the lobby to remove.");
+      member.kicked = true;
       removePlayer(room, member);
       return member.id;
     }

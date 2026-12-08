@@ -6,6 +6,7 @@
   const drawing = $("avatarCanvas");
   const ink = drawing.getContext("2d");
   const avatarStrokes = [];
+  let avatarBase;
   let pen;
   let pendingProfiles;
   const links = new Set();
@@ -75,7 +76,25 @@
     ink.clearRect(0, 0, drawing.width, drawing.height);
     pen = undefined;
     avatarStrokes.length = 0;
+    avatarBase = undefined;
     $("avatarUndo").disabled = true;
+  }
+
+  function repaintDrawing() {
+    ink.clearRect(0, 0, drawing.width, drawing.height);
+    if (avatarBase?.naturalWidth) ink.drawImage(avatarBase, 0, 0, drawing.width, drawing.height);
+    for (const stroke of avatarStrokes) {
+      stroke.points.forEach((at, i) => drawStroke(stroke.points[i - 1] || at, at, stroke));
+    }
+  }
+
+  function restoreDrawing(avatar) {
+    clearDrawing();
+    if (!Room.isAvatar(avatar)) return;
+    const image = new Image();
+    avatarBase = image;
+    image.onload = () => { if (avatarBase === image) repaintDrawing(); };
+    image.src = avatar;
   }
 
   function point(event) {
@@ -103,7 +122,7 @@
   }
 
   drawing.addEventListener("pointerdown", event => {
-    if (pen || event.button !== 0) return;
+    if (pen || event.button !== 0 || avatarBase && !avatarBase.complete) return;
     const at = point(event);
     drawing.setPointerCapture(event.pointerId);
     const stroke = { size: Number($("avatarSize").value), colour: $("avatarColour").value, points: [at] };
@@ -129,19 +148,17 @@
   $("avatarUndo").addEventListener("click", () => {
     if (pen || !avatarStrokes.length) return;
     avatarStrokes.pop();
-    ink.clearRect(0, 0, drawing.width, drawing.height);
-    for (const stroke of avatarStrokes) {
-      stroke.points.forEach((at, i) => drawStroke(stroke.points[i - 1] || at, at, stroke));
-    }
+    repaintDrawing();
     $("avatarUndo").disabled = !avatarStrokes.length;
   });
   $("avatarClear").addEventListener("click", clearDrawing);
 
   function profile() {
+    const name = $("lobbyName").value.trim() || room.players.find(player => player.id === room.me)?.name;
+    if (avatarBase && !avatarStrokes.length) return { name, avatar: avatarBase.src };
     const thumbnail = document.createElement("canvas");
     thumbnail.width = thumbnail.height = 64;
     thumbnail.getContext("2d").drawImage(drawing, 0, 0, 64, 64);
-    const name = $("lobbyName").value.trim() || room.players.find(player => player.id === room.me)?.name;
     return { name, avatar: thumbnail.toDataURL("image/png") };
   }
 
@@ -481,8 +498,9 @@
     }
     if (room.phase === "lobby") {
       if (changed) {
-        if (joining) clearDrawing();
-        $("lobbyName").value = room.players.find(player => player.id === room.me)?.name || "";
+        const profile = room.players.find(player => player.id === room.me);
+        if (joining) restoreDrawing(profile?.avatar);
+        $("lobbyName").value = profile?.name || "";
         screen("lobbyScreen");
       }
       $("roomCode").textContent = room.code;
@@ -773,16 +791,23 @@
             setTimeout(() => previous.pipe.close(), 400);
           }
         } else {
-          Room.requirePhase(authority.room, "lobby");
           if (pendingProfiles) Room.problem(409, "The game is starting. Try again if the room stays open.");
-          link.member = Room.join(authority.room, Room.playerName(message.name));
+          link.member = Room.join(authority.room, message.name);
         }
         clearTimeout(link.timer);
         link.pipe.send({ type: "seat", token: link.member.token });
         publish();
         status(`${link.member.name} joined.`);
       } else if (message.type === "profile" && pendingProfiles?.id === message.id && pendingProfiles.peers.has(link)) {
-        Room.act(authority.room, link.member, { action: "name", name: message.profile?.name, avatar: message.profile?.avatar });
+        try {
+          Room.act(authority.room, link.member, { action: "name", name: message.profile?.name, avatar: message.profile?.avatar });
+        } catch (error) {
+          clearProfileRequest();
+          const text = error.status ? error.message : "The profile could not be saved.";
+          status(`${link.member.name} could not save their profile. ${text}`);
+          link.pipe.send({ type: "profile-error", text });
+          return;
+        }
         pendingProfiles.peers.delete(link);
         finishProfileRequest();
       } else if (message.type === "ink" && link.member) {
@@ -953,6 +978,8 @@
           } else if (message.type === "profile-request" && room?.phase === "lobby") {
             try { link.pipe.send({ type: "profile", id: message.id, profile: profile() }); }
             catch { status("Could not send your profile."); }
+          } else if (message.type === "profile-error" && room?.phase === "lobby") {
+            status(message.text);
           } else if (message.type === "ack" && pendingRequest?.id === message.id) {
             cancelRequest(undefined, message.result);
           } else if (message.type === "ink" && seat) {
@@ -1460,7 +1487,7 @@
   function showFinal() {
     doodle.reset();
     game = undefined;
-    const players = room.players.filter(player => !player.departed).sort(hyperDemon.compareResults);
+    const players = room.players.filter(player => room.finishers?.includes(player.id) ?? !player.departed).sort(hyperDemon.compareResults);
     const winners = players.filter(player => hyperDemon.compareResults(player, players[0]) === 0);
     $("gameOverTitle").textContent = "Group recap";
     renderRecap(winners);

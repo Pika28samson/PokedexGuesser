@@ -3,7 +3,7 @@
 const http = require("node:http");
 const { readFile } = require("node:fs/promises");
 const path = require("node:path");
-const { act, createRoom, expirePlayers, join, playerName, problem, requirePhase, snapshot, tick } = require("./static/online-room.js");
+const { act, createRoom, expirePlayers, join, playerName, problem, snapshot, tick } = require("./static/online-room.js");
 
 const rooms = new Map();
 const idleLimit = 2 * 60 * 60 * 1000;
@@ -58,7 +58,6 @@ async function handle(req, res) {
     const room = rooms.get(String(body.code).trim().toUpperCase());
     if (!room) problem(404, "Room not found. Check the code.");
     expirePlayers(room, Date.now());
-    requirePhase(room, "lobby");
     const player = join(room, name);
     return send(res, 200, { token: player.token, room: snapshot(room, player) });
   }
