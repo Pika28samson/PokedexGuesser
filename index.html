@@ -963,6 +963,100 @@
       white-space: nowrap;
     }
 
+    html:has(#gameScreen.active) {
+      overflow: hidden;
+      overscroll-behavior: none;
+    }
+    body:has(#gameScreen.active) {
+      position: fixed;
+      inset: 0;
+      min-height: 0;
+      overflow: hidden;
+    }
+    .app:has(> #gameScreen.active) {
+      display: flex;
+      flex-direction: column;
+      height: var(--game-viewport-height, 100dvh);
+      overflow: hidden;
+    }
+    .app:has(> #gameScreen.active) > header { flex: none; }
+    #gameScreen.active {
+      display: flex;
+      flex: 1;
+      flex-direction: column;
+      min-height: 0;
+    }
+    #gameScreen > :not(.game-workspace) { flex: none; }
+    .game-workspace {
+      display: grid;
+      grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+      align-items: start;
+      flex: 1;
+      min-height: 0;
+    }
+    #gameScreen .game-layout {
+      height: 100%;
+      min-height: 0;
+      grid-template-rows: minmax(0, 1fr);
+    }
+    #gameScreen .prompt {
+      min-height: 0;
+      max-height: 100%;
+      align-items: safe center;
+      overflow-y: auto;
+      overscroll-behavior-y: contain;
+    }
+    #gameScreen :is(.answer-panel, .doodle-panel) {
+      min-height: 0;
+      max-height: 100%;
+      overflow-y: auto;
+      overscroll-behavior-y: contain;
+    }
+    #gameScreen :is(.answer-panel, .doodle-panel):has(.suggestions.active) { overflow: visible; }
+    #gameScreen .answer-panel:has(#feedback:not(.hide)) {
+      display: flex;
+      flex-direction: column;
+    }
+    #gameScreen .answer-panel:has(#feedback:not(.hide)) > :not(#feedback) { flex-shrink: 0; }
+    #gameScreen #feedback {
+      order: 1;
+      min-height: 0;
+      overflow-y: auto;
+      overscroll-behavior-y: contain;
+    }
+    #gameScreen #classicAnswer .row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    #gameScreen .doodle-panel > .doodle-canvas { width: min(100%, 56svh, 640px); }
+    #gameScreen .doodle-panel:has(.doodle-guess) > .doodle-canvas, #gameScreen .doodle-panel > .result-list { order: 1; }
+    #gameScreen .doodle-gallery {
+      grid-template-columns: none;
+      grid-auto-flow: column;
+      grid-auto-columns: min(70%, 215px);
+      overflow-x: auto;
+      overscroll-behavior-inline: contain;
+      scroll-snap-type: x proximity;
+    }
+    #gameScreen .doodle-gallery > article { min-width: 0; scroll-snap-align: start; }
+    #gameScreen .doodle-gallery .doodle-canvas { width: min(100%, 27svh); }
+
+    @media (min-width: 821px) and (max-height: 740px) {
+      .app:has(> #gameScreen.active) { padding-block: 12px; }
+      .app:has(> #gameScreen.active) > header { margin-bottom: 8px; }
+      .app:has(> #gameScreen.active) > header h1 { font-size: 2rem; }
+      #gameScreen .hud {
+        display: flex;
+        gap: 6px;
+        overflow-x: auto;
+        overscroll-behavior-inline: contain;
+        margin-bottom: 6px;
+      }
+      #gameScreen .statbox { flex: 0 0 auto; min-width: 92px; max-width: 150px; padding: 4px 7px; }
+      #gameScreen .prompt .sprite-stage { width: min(100%, 35svh, 300px); }
+      #gameScreen .colour-plane { min-height: 0; height: clamp(62px, 16svh, 115px); }
+      #gameScreen .doodle-panel > .doodle-canvas { width: min(100%, 43svh, 640px); }
+      #gameScreen .doodle-panel { gap: 8px; }
+      #gameScreen .doodle-reference img { width: min(13svh, 100px); }
+    }
+
     @media (max-width: 820px) {
       .topbar, .game-layout, .pokedex-tools { grid-template-columns: 1fr; }
       .hud { grid-template-columns: repeat(2, 1fr); }
@@ -1151,7 +1245,15 @@
         margin-block: 0;
       }
       #gameScreen .player-avatar { width: 18px; height: 18px; }
-      #gameScreen .game-layout { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+      #gameScreen .game-layout {
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 6px;
+      }
+      #gameScreen .game-layout > .prompt { flex: 0 5 auto; }
+      #gameScreen .game-layout > .answer-panel { flex: 0 1 auto; }
       #gameScreen .prompt {
         min-height: 0;
         max-height: clamp(90px, 27svh, 230px);
@@ -1174,7 +1276,7 @@
       #gameScreen #roundMeta { font-size: .8rem; }
       #gameScreen .answer-panel :is(input, select) { min-width: 0; min-height: 44px; padding: 5px 8px; font-size: 16px; }
       #gameScreen .answer-panel .field label { margin-bottom: 2px; font-size: .74rem; }
-      #gameScreen #classicAnswer .row { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
+      #gameScreen #classicAnswer .row { gap: 5px; }
       #gameScreen #questionAnswer .row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
       #gameScreen #shinyAnswer { gap: 3px; }
       #gameScreen .colour-picker { gap: 4px; }
@@ -1198,7 +1300,6 @@
         width: min(100%, 56svh, 640px);
         justify-self: center;
       }
-      #gameScreen .doodle-panel:has(.doodle-guess) > .doodle-canvas { order: 1; }
       #gameScreen .doodle-guess { flex-wrap: nowrap; }
       #gameScreen .doodle-guess input { min-width: 0; min-height: 44px; font-size: 16px; }
       #gameScreen .doodle-guess .autocomplete { min-width: 0; }
@@ -1210,23 +1311,16 @@
       #gameScreen .doodle-toolbar > label { flex: 1 0 100%; }
       #gameScreen .doodle-toolbar > label input { flex: 1; min-width: 0; min-height: 32px; padding: 0; }
       #gameScreen .doodle-gallery {
-        grid-template-columns: none;
-        grid-auto-flow: column;
-        grid-auto-columns: min(70%, 215px);
         gap: 6px;
-        overflow-x: auto;
-        overscroll-behavior-inline: contain;
-        scroll-snap-type: x proximity;
       }
-      #gameScreen .doodle-gallery > article { min-width: 0; padding: 6px; scroll-snap-align: start; }
-      #gameScreen .doodle-gallery .doodle-canvas { width: min(100%, 27svh); }
+      #gameScreen .doodle-gallery > article { padding: 6px; }
       #gameScreen .doodle-reference img { width: min(22vw, 13svh); }
       #gameScreen .doodle-preview .doodle-reference img { width: min(58vw, 42svh, 270px); }
-      #gameScreen .doodle-panel > .result-list { order: 1; }
     }
 
     @media (max-width: 820px) and (max-height: 660px) {
       #gameScreen .game-layout:has(#shinyAnswer:not(.hide), .allStat) {
+        display: grid;
         grid-template-columns: minmax(86px, 2fr) minmax(0, 3fr);
       }
       #gameScreen .game-layout:has(#shinyAnswer:not(.hide), .allStat) .prompt {
@@ -1243,7 +1337,7 @@
     }
 
     @media (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) {
-      #gameScreen .game-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+      #gameScreen .game-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
       #gameScreen .prompt { max-height: 53svh; }
       #gameScreen .sprite-stage { width: min(40vw, 45svh); }
       #gameScreen .prompt:has(h2) .sprite-stage { width: min(35vw, 29svh); }
@@ -1568,6 +1662,7 @@
         <label for="spectatorPlayer">Spectate a player</label>
         <select id="spectatorPlayer"></select>
       </div>
+      <div class="game-workspace">
       <div class="game-layout" id="quizLayout">
         <div class="card prompt" id="prompt"></div>
         <div class="card answer-panel">
@@ -1616,6 +1711,7 @@
         </div>
       </div>
       <div class="card doodle-panel hide" id="doodlePanel"></div>
+      </div>
     </section>
 
     <section class="screen" id="gameOverScreen">
@@ -3219,11 +3315,24 @@
       $("quitGame").classList.toggle("hide", Boolean(online));
       updatePokemonRain();
       window.scrollTo(0, 0);
+      fitGameViewport();
       if (id === "scoresScreen") renderBestScores();
       if (id === "modesScreen") $("leaderboardButton").classList.toggle("hide", !online && Number($("playerMode").value) === 1);
       if (id === "leaderboardScreen") renderLeaderboard();
       if (id === "dexScreen") renderDex();
     }
+
+    function fitGameViewport() {
+      const root = document.documentElement;
+      const height = window.visualViewport?.height;
+      if ($("gameScreen").classList.contains("active") && height) {
+        root.style.setProperty("--game-viewport-height", `${height}px`);
+      } else {
+        root.style.removeProperty("--game-viewport-height");
+      }
+    }
+
+    window.visualViewport?.addEventListener("resize", fitGameViewport);
 
     function resetCompactGameScroll() {
       if (compactGameScreen.matches) window.scrollTo(0, 0);
