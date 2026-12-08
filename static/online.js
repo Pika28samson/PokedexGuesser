@@ -38,7 +38,7 @@
   let hudDisplayTimer;
   let lightningFrame;
   const isHost = () => Boolean(room && room.host === room.me);
-  const canDoodle = () => isHost() && room.players.filter(player => !player.departed).length >= 3;
+  const canDoodle = () => room?.players.filter(player => !player.departed).length >= 3;
   const currentScreen = () => document.querySelector(".screen.active")?.id;
 
   function waitingText(players, ids) {
@@ -162,6 +162,9 @@
     $("turnSeconds").disabled = !active;
     $("roomEmotes").classList.toggle("hide", !active);
     if (!active) {
+      $("modeBack").classList.remove("hide");
+      $("modesTitle").textContent = "Choose a mode";
+      renderModeVotes();
       recap.clear();
       $("roomEmotes").open = false;
       $("emoteStream").replaceChildren();
@@ -170,6 +173,37 @@
       $("gameOverTitle").textContent = "Game over";
       $("turnSeconds").value = 60;
       $("doodleMode").classList.add("hide");
+    }
+  }
+
+  function renderModeVotes(state) {
+    const guestVoting = state && state.me !== state.host;
+    for (const card of $("modesScreen").querySelectorAll(".category-choice")) {
+      const mode = card.dataset.category ?? card.dataset.mode;
+      const voters = state?.players.filter(player => !player.departed && player.modeVote === mode) ?? [];
+      if (guestVoting) card.setAttribute("aria-pressed", voters.some(player => player.id === state.me));
+      else card.removeAttribute("aria-pressed");
+      const existing = card.querySelector(".mode-voters");
+      const existingCount = card.querySelector(".mode-vote-count");
+      if (!voters.length) {
+        existing?.remove();
+        existingCount?.remove();
+        continue;
+      }
+      const avatars = existing ?? document.createElement("span");
+      avatars.className = "mode-voters";
+      avatars.innerHTML = voters.map(player => {
+        const label = escapeHtml(`Vote from ${player.name}`);
+        const picture = avatarMarkup(player) || escapeHtml([...player.name][0]);
+        return `<span class="mode-voter" role="img" aria-label="${label}" title="${label}">${picture}</span>`;
+      }).join("");
+      if (!existing) card.append(avatars);
+      const count = existingCount ?? document.createElement("span");
+      count.className = "mode-vote-count";
+      count.textContent = voters.length;
+      count.setAttribute("role", "img");
+      count.setAttribute("aria-label", `${voters.length} ${voters.length === 1 ? "vote" : "votes"}`);
+      if (!existingCount) card.append(count);
     }
   }
 
@@ -477,11 +511,25 @@
       }));
     } else if (["setup", "modes", "preparing"].includes(room.phase)) {
       game = undefined;
+      if (room.phase === "modes") {
+        $("modesTitle").textContent = host ? "Choose a mode" : "Vote for a mode";
+        $("modeBack").classList.toggle("hide", !host);
+        $("leaderboardBack").classList.remove("hide");
+        $("doodleMode").classList.remove("hide");
+        $("doodleMode").disabled = !canDoodle();
+        renderModeVotes(room);
+        if (changed) {
+          status();
+          screen("modesScreen");
+          $("leaderboardButton").classList.remove("hide");
+        }
+        if (currentScreen() === "leaderboardScreen") standings();
+        return;
+      }
       if (!host) {
         if (currentScreen() !== "leaderboardScreen") screen("leaderboardScreen");
         $("leaderboardBack").classList.add("hide");
-        status(room.phase === "setup" ? "Waiting for the host to finish setup."
-          : room.phase === "modes" ? "Waiting for the host to choose a mode." : "Preparing the next question…");
+        status(room.phase === "setup" ? "Waiting for the host to finish setup." : "Preparing the next question…");
         standings();
         return;
       }
@@ -499,15 +547,6 @@
         const players = room.players.filter(player => !player.departed);
         renderChoicePlayers(players);
         updateMarathonOdds(players.length);
-      }
-      if (room.phase === "modes") {
-        $("doodleMode").classList.remove("hide");
-        $("doodleMode").disabled = !canDoodle();
-        if (changed) {
-          screen("modesScreen");
-          $("leaderboardButton").classList.remove("hide");
-        }
-        if (currentScreen() === "leaderboardScreen") standings();
       }
       if (room.phase === "preparing") {
         if (room.serverNow !== undefined && currentScreen() === "gameScreen") {
@@ -1536,7 +1575,7 @@
   $("leaderboardBack").addEventListener("click", event => {
     if (!seat) return;
     event.stopPropagation();
-    if (isHost()) {
+    if (room?.phase === "modes") {
       screen("modesScreen");
       $("leaderboardButton").classList.remove("hide");
     }
@@ -1559,6 +1598,7 @@
         spamMinutes: $("spamMinutes").disabled ? undefined : $("spamMinutes").valueAsNumber, choices });
     },
     mode: (mode, stats) => action("mode", { mode, stats }),
+    voteForMode: mode => room?.phase === "modes" && !isHost() && action("mode-vote", { mode }),
     backToLobby: () => isHost() && window.confirm("Go back to the online lobby?") && action("lobby"),
     backToModes: async destination => {
       if (isHost() && await action("modes") && room?.phase === "modes") screen(destination);

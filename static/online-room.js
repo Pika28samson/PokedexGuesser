@@ -26,6 +26,7 @@ const doodlePhases = ["countdown", "preview", "picking", "drawing", "final-guess
 const inkColours = ["#222838", "#ffffff", "#e53d4f", "#f18a31", "#f4ce40", "#39a95c", "#288ce8", "#8450cd", "#ed72aa", "#845632"];
 const modes = new Set(["shadow", "pixel", "shiny", "best", "total", "all", "specific", "stats",
   "height", "weight", "number", "description", "question", "marathon", ...doodleModes]);
+const votableModes = new Set(["shadow", "battle", "shiny", "measurements", "pixel", "dex", "doodle", "marathon"]);
 
 function randomHex(size) {
   return Array.from(crypto.getRandomValues(new Uint8Array(size)), byte => byte.toString(16).padStart(2, "0")).join("");
@@ -186,8 +187,9 @@ function snapshot(room, player) {
     phase: room.phase, code: room.code, revision: room.revision, host: room.host, me: player.id,
     mode: room.mode, matchMode: room.matchMode ?? room.mode, settings: room.settings, sequence: room.sequence, number: room.number,
     serverNow: counterActive || room.settings?.modifiers?.includes("hyper-demon") ? Date.now() : undefined,
-    players: room.players.map(({ id, name, avatar, score, wins, total, lives, departed, hyper, counter }) =>
+    players: room.players.map(({ id, name, avatar, score, wins, total, lives, departed, hyper, counter, modeVote }) =>
       ({ id, name, avatar, score, wins, total, lives, departed,
+        modeVote: room.phase === "modes" && !departed ? modeVote : undefined,
         hyper: hyper && { ...hyper, history: room.phase === "finished" ? hyper.history : undefined },
         counter: counterActive && !departed && lives !== 0 ? counter : undefined }))
   };
@@ -952,6 +954,7 @@ function act(room, player, body) {
     case "lock":
       requirePhase(room, "lobby");
       setProfile(player, body);
+      for (const member of room.players) delete member.modeVote;
       room.phase = "modes";
       break;
     case "lobby":
@@ -960,8 +963,20 @@ function act(room, player, body) {
       break;
     case "modes":
       requirePhase(room, "setup", "finished");
+      if (room.phase === "finished") {
+        for (const member of room.players) delete member.modeVote;
+      }
       room.phase = "modes";
       break;
+    case "mode-vote": {
+      requirePhase(room, "modes");
+      if (player.id === room.host || player.departed) problem(403, "Only guests in the room can vote.");
+      const { mode } = body;
+      if (!votableModes.has(mode)) problem(400, "Vote for a mode from the main mode grid.");
+      if (mode === "doodle") requireMode(room, "draw-battle");
+      player.modeVote = player.modeVote === mode ? undefined : mode;
+      break;
+    }
     case "setup": {
       requirePhase(room, "setup");
       requireMode(room, room.mode);

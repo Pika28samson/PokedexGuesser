@@ -418,7 +418,43 @@
     .leaderboard-table .numeric { text-align: right; font-variant-numeric: tabular-nums; }
     .setup-fields { align-items: start; }
     #modesScreen .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-    .category-choice { min-height: 112px; justify-content: center; }
+    .category-choice { position: relative; min-height: 112px; justify-content: center; }
+    .category-choice[aria-pressed="true"] { outline: 2px solid var(--blue); outline-offset: -2px; }
+    .mode-voters {
+      position: absolute;
+      inset-block-start: 6px;
+      inset-inline-end: 6px;
+      display: flex;
+    }
+    .category-choice .mode-voter {
+      display: grid;
+      place-items: center;
+      width: 20px;
+      height: 20px;
+      border: 1px solid var(--line);
+      border-radius: 5px;
+      background: var(--inset);
+      color: var(--ink);
+      font-size: .7rem;
+      font-weight: 700;
+      line-height: 1;
+    }
+    .mode-voter + .mode-voter { margin-inline-start: -5px; }
+    .mode-voter:hover { z-index: 1; }
+    .mode-voter .player-avatar { display: block; width: 100%; height: 100%; margin: 0; border: 0; border-radius: 4px; }
+    .category-choice .mode-vote-count {
+      position: absolute;
+      inset-block-end: 6px;
+      inset-inline-end: 6px;
+      padding: 2px 5px;
+      border-radius: 999px;
+      background: var(--active-bg);
+      color: var(--active-ink);
+      font-size: .72rem;
+      font-weight: 700;
+      line-height: 1;
+      font-variant-numeric: tabular-nums;
+    }
 
     .category-choice .mode-icon {
       display: grid;
@@ -1075,7 +1111,8 @@
       #modesScreen .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .category-choice { padding: 10px; min-height: 98px; overflow-wrap: anywhere; }
       .category-choice strong { font-size: .98rem; }
-      .category-choice span:not(.mode-icon) { font-size: .84rem; }
+      .category-choice span:not(.mode-icon, .mode-voter, .mode-vote-count) { font-size: .84rem; }
+      .category-choice .mode-voter { width: 18px; height: 18px; }
 
       .card {
         padding: 12px;
@@ -1566,7 +1603,7 @@
 
     <section class="screen" id="modesScreen">
       <div class="topbar">
-        <h2>Choose a mode</h2>
+        <h2 id="modesTitle">Choose a mode</h2>
         <div class="mode-navigation">
           <button class="ghost" id="modeBack">Back</button>
           <button class="ghost hide" id="leaderboardButton" data-screen="leaderboardScreen">Leaderboard</button>
@@ -5606,6 +5643,10 @@
     document.addEventListener("click", (e) => {
       const nav = e.target.closest("[data-screen]");
       if (nav) return screen(nav.dataset.screen);
+      const modeCard = e.target.closest("#modesScreen .category-choice");
+      if (modeCard && window.OnlineGame?.active() && !window.OnlineGame.isHost()) {
+        return window.OnlineGame.voteForMode(modeCard.dataset.category ?? modeCard.dataset.mode);
+      }
       const category = e.target.closest("[data-category]");
       if (category) return showSubmodes(category.dataset.category);
       const mode = e.target.closest("[data-mode]");
@@ -5772,9 +5813,9 @@
   </script>
   <div class="emote-stream" id="emoteStream" aria-live="polite"></div>
   <script src="./static/invite-qr.js"></script>
-  <script src="./static/online-room.js?v=33"></script>
+  <script src="./static/online-room.js?v=34"></script>
   <script src="./static/online-webrtc.js"></script>
   <script src="./static/online-doodle.js?v=9"></script>
-  <script src="./static/online.js?v=36"></script>
+  <script src="./static/online.js?v=39"></script>
 </body>
 </html>
