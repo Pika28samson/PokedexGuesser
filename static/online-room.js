@@ -294,6 +294,7 @@ function readAnswer(mode, body) {
     problem(400, "Could not prepare this clue.");
   }
   const answer = { id: body.answer.id, speciesId: body.answer.speciesId };
+  if (mode === "number" && !validOnlineGuess(mode, answer)) problem(400, "Choose a base form for the Pokédex number.");
   if (typeof body.answer.sprite === "string" && body.answer.sprite.length < 512) answer.sprite = body.answer.sprite;
   if (mode === "all") {
     const stats = body.answer.stats;
@@ -747,7 +748,7 @@ function raceAction(room, player, body, now) {
         if (!validOnlineGuess(mode, body.guess)) problem(400, "Enter a valid guess.");
         enforceAnswerChoice(room, player, question, body.guess);
         const { points } = question.answerChoices && hasChoices(room, player)
-          ? scoreChoiceGuess(mode, answer, body.guess) : scoreOnlineGuess(mode, answer, body.guess);
+          ? scoreChoiceGuess(mode, answer, body.guess, true) : scoreOnlineGuess(mode, answer, body.guess);
         completeRaceQuestion(room, player, { guess: body.guess, points }, now);
       }
     }

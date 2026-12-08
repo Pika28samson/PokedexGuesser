@@ -85,6 +85,7 @@
     if (mode === "all") return Array.isArray(guess) && guess.length === 6 && guess.every(Number.isFinite);
     if (mode === "shiny") return typeof guess === "string" && /^#[0-9a-f]{6}$/i.test(guess);
     if (["best", "total", "specific", "height", "weight"].includes(mode)) return Number.isFinite(guess);
+    if (mode === "number") return Number.isSafeInteger(guess?.id) && guess.id > 0 && guess.id === guess.speciesId;
     return Number.isSafeInteger(guess?.id) && guess.id > 0 && Number.isSafeInteger(guess.speciesId) && guess.speciesId > 0;
   }
 
@@ -201,12 +202,12 @@
 
   const choiceModes = new Set(["shadow", "shiny", "pixel", "number", "description", "stats", "best", "height", "weight"]);
 
-  function scoreChoiceGuess(mode, answer, guess) {
+  function scoreChoiceGuess(mode, answer, guess, spamOrHyperDemon = false) {
     const correct = mode === "shiny" ? guess.toLowerCase() === answer.colour.toLowerCase()
       : answer.target ? guess === answer.target.value
       : mode === "number" ? guess.speciesId === answer.speciesId
       : guess.id === answer.id;
-    return { points: correct ? 100 : 0, lose: !correct };
+    return { points: correct ? (spamOrHyperDemon ? 50 : 80) : 0, lose: !correct };
   }
 
   function numberChoices(answer, count, random = Math.random) {

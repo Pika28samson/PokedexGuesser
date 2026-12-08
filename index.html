@@ -3124,7 +3124,7 @@
 [10326,678,"meowstic-female-mega",0,6,["psychic"],"meowstic"]
 ]
   </script>
-  <script src="./static/online-score.js?v=9"></script>
+  <script src="./static/online-score.js?v=10"></script>
   <script>
     const { shinyPoints, questionScore, scoreOnlineGuess, scoreChoiceGuess, hyperDemon, choiceModes, numberChoices } = window.PokedexScoring;
     const API = "https://pokeapi.co/api/v2";
@@ -3185,7 +3185,7 @@
     };
     const SECTION_COLUMNS = 5;
     const SECTION_ROWS = 5;
-    const BASE_FORM_GUESS_MODES = new Set(["description", "stats", "question"]);
+    const BASE_FORM_GUESS_MODES = new Set(["description", "stats", "question", "number"]);
     const NUMERIC_MODES = new Set(["best", "total", "all", "specific", "height", "weight"]);
     const MODE_CATEGORIES = {
       doodle: {
@@ -5119,11 +5119,15 @@
       updateShinyPicker();
     }
 
+    function scoreLocalChoice(mode, answer, guess) {
+      return scoreChoiceGuess(mode, answer, guess, Boolean(game.spamDuration || game.players[game.active].hyper));
+    }
+
     function submitShiny(choice) {
       const guess = choice ?? readShinyGuess();
       if (!guess) return invalidShinyGuess();
       const colour = game.shinyRound.shinyColour;
-      const points = choice === undefined ? shinyPoints(guess, colour) : scoreChoiceGuess("shiny", { colour }, guess).points;
+      const points = choice === undefined ? shinyPoints(guess, colour) : scoreLocalChoice("shiny", { colour }, guess).points;
       return {
         points,
         lose: points === 0,
@@ -5159,7 +5163,7 @@
         if (!Number.isFinite(guess)) return badInput("Enter a numeric guess.");
         const target = classicTarget();
         const diff = Math.abs(guess - target.value);
-        const scoreGuess = choice === undefined ? scoreOnlineGuess : scoreChoiceGuess;
+        const scoreGuess = choice === undefined ? scoreOnlineGuess : scoreLocalChoice;
         ({ points, lose } = scoreGuess(game.kind, { target }, guess));
         answerHtml = `<div class="answer-list">
           <div class="answer-row"><strong>Actual answer</strong>: ${target.value}</div>
@@ -5288,14 +5292,14 @@
         const diff = Math.abs(guess.speciesId - game.current.speciesId);
         const exact = diff === 0;
         return {
-          ...(choice ? scoreChoiceGuess : scoreOnlineGuess)("number", game.current, guess),
+          ...(choice ? scoreLocalChoice : scoreOnlineGuess)("number", game.current, guess),
           message: exact
             ? `Exact match! #${game.current.speciesId} is ${game.current.display}.`
             : `You guessed ${guess.display} (#${guess.speciesId}), ${diff} away from #${game.current.speciesId} (${game.current.display}).`,
           answerHtml: ""
         };
       }
-      const points = correct ? 100 : 0;
+      const points = choice ? scoreLocalChoice(game.kind, game.current, guess).points : correct ? 100 : 0;
       return {
         points,
         lose: !correct,
@@ -5764,7 +5768,7 @@
   </script>
   <div class="emote-stream" id="emoteStream" aria-live="polite"></div>
   <script src="./static/invite-qr.js"></script>
-  <script src="./static/online-room.js?v=31"></script>
+  <script src="./static/online-room.js?v=32"></script>
   <script src="./static/online-webrtc.js"></script>
   <script src="./static/online-doodle.js?v=9"></script>
   <script src="./static/online.js?v=34"></script>
