@@ -11,10 +11,16 @@ const maxPlayers = 6;
 const garticMinimumPoints = 50;
 const counterThreshold = 50;
 const counterStreak = 3;
+const counterChoiceStreak = 5;
 const counterResponseTime = 10_000;
+const counterExtraTime = 5_000;
+const counterMaxExtraAnswers = 3;
+const counterMaxStack = 5;
 const counterParalysisTime = 15_000;
-const counterImmunityTime = 20_000;
-const counterCooldown = 30_000;
+const counterImmunityTime = 15_000;
+const counterRecoveryTime = 10_000;
+const counterCooldown = 15_000;
+const counterBoostTime = 15_000;
 const doodleModes = new Set(["draw-battle", "gartic"]);
 const doodlePhases = ["countdown", "preview", "picking", "drawing", "final-guess", "ranking", "reveal"];
 const inkColours = ["#222838", "#ffffff", "#e53d4f", "#f18a31", "#f4ce40", "#39a95c", "#288ce8", "#8450cd", "#ed72aa", "#845632"];
@@ -655,39 +661,63 @@ function openRaceQuestion(room, player, now) {
   if (player.hyper) hyperDemon.start(player.hyper, now);
 }
 
-function scoreCounterAnswer(room, player, points, now) {
+function scoreCounterAnswer(room, player, result, now) {
+  const { points, skipped, timedOut } = result;
   const counter = player.counter;
   if (!counter) return points;
-  if (now < counter.paralyzedUntil) return points / 2;
-  if (points < counterThreshold) {
+  const paralyzed = now < counter.paralyzedUntil;
+  const boosted = now < counter.blockedUntil;
+  if (points >= counterThreshold) {
+    counter.streak += 1;
+    if (counter.incoming && --counter.incoming.remaining === 0) {
+      counter.incoming = undefined;
+      counter.immuneUntil = now + counterImmunityTime;
+      counter.blockedUntil = now + counterBoostTime;
+    }
+  } else {
+    const streak = counter.streak;
     counter.streak = 0;
-    return points;
+    if (points === 0 && !skipped && !timedOut && streak >= counter.requiredStreak &&
+        !counter.incoming && !paralyzed && now >= counter.cooldownUntil) {
+      sendCounterAttack(room, player, streak, now);
+    }
   }
-  if (counter.incoming && now < counter.incoming.deadline) {
-    counter.blockedUntil = now + 4_000;
-    counter.incoming = undefined;
-  }
-  counter.streak = Math.min(counterStreak, counter.streak + 1);
-  if (counter.streak < counterStreak || now < counter.cooldownUntil) return points;
+  if (paralyzed) return points / 2;
+  return boosted ? points + points / 10 : points;
+}
 
+function sendCounterAttack(room, player, streak, now) {
   let target;
   let highestScore = -Infinity;
   for (const rival of racePlayers(room)) {
-    if (rival === player || !rival.counter || now < rival.counter.immuneUntil || now < rival.counter.paralyzedUntil) continue;
+    const counter = rival.counter;
+    if (rival === player || !counter || now < counter.immuneUntil || now < counter.paralyzedUntil ||
+        counter.incoming?.total >= counterMaxStack) continue;
     const score = rival.hyper ? hyperDemon.balance(rival.hyper, now) : rival.score;
     if (score > highestScore) {
       highestScore = score;
       target = rival;
     }
   }
-  if (target) {
-    counter.streak = 0;
-    counter.cooldownUntil = now + counterCooldown;
-    counter.lastTarget = target.id;
-    target.counter.immuneUntil = now + counterImmunityTime;
-    target.counter.incoming = { from: player.id, deadline: now + counterResponseTime };
+  if (!target) return;
+  const counter = player.counter;
+  const extra = Math.min(counterMaxExtraAnswers, Math.floor((streak - counter.requiredStreak) /
+    (hasChoices(room, player) ? 2 : 1)));
+  const required = 1 + extra;
+  const incoming = target.counter.incoming;
+  if (incoming) {
+    const added = Math.min(required, counterMaxStack - incoming.total);
+    incoming.from = player.id;
+    incoming.total += added;
+    incoming.remaining += added;
+    incoming.deadline += counterExtraTime * added;
+  } else {
+    target.counter.incoming = {
+      from: player.id, total: required, remaining: required, deadline: now + counterResponseTime + counterExtraTime * extra
+    };
   }
-  return points;
+  counter.cooldownUntil = now + counterCooldown;
+  counter.lastTarget = target.id;
 }
 
 function tickCounter(player, now) {
@@ -695,7 +725,9 @@ function tickCounter(player, now) {
   if (!counter) return false;
   let changed = false;
   if (counter.incoming && now >= counter.incoming.deadline) {
-    counter.paralyzedUntil = counter.incoming.deadline + counterParalysisTime;
+    const endedAt = counter.incoming.deadline;
+    counter.paralyzedUntil = endedAt + counterParalysisTime;
+    counter.immuneUntil = Math.max(endedAt + counterImmunityTime, counter.paralyzedUntil + counterRecoveryTime);
     counter.incoming = undefined;
     counter.streak = 0;
     changed = true;
@@ -709,12 +741,14 @@ function tickCounter(player, now) {
 
 function completeRaceQuestion(room, player, result, now) {
   const { run } = player;
-  const points = scoreCounterAnswer(room, player, result.points, now);
+  const points = scoreCounterAnswer(room, player, result, now);
   run.phase = "reveal";
   run.deadline = undefined;
-  run.result = { id: player.id, ...result, points, paralyzed: points < result.points || undefined };
+  run.result = { id: player.id, ...result, points, paralyzed: points < result.points || undefined,
+    counterBoosted: points > result.points || undefined };
   if (player.hyper && !result.skipped) player.hyper.rounds += 1;
   hyperDemon.adjust(player, now, points, result.points === 0);
+  if (player.counter && !player.hyper) player.score = Math.round(player.score * 10) / 10;
 }
 
 function raceAction(room, player, body, now) {
@@ -884,7 +918,8 @@ function startGame(room) {
     member.hyper = survival && !member.departed ? hyperDemon.create() : undefined;
     member.run = individual && !member.departed ? { index: 0, phase: "preparing" } : undefined;
     member.counter = counterattack && !member.departed
-      ? { streak: 0, immuneUntil: 0, paralyzedUntil: 0, cooldownUntil: 0 } : undefined;
+      ? { streak: 0, requiredStreak: hasChoices(room, member) ? counterChoiceStreak : counterStreak,
+        immuneUntil: 0, paralyzedUntil: 0, cooldownUntil: 0, blockedUntil: 0 } : undefined;
     member.score = member.hyper?.balance ?? 0;
     member.lives = member.departed ? 0 : survival ? 1 : spam || (room.matchMode ?? room.mode) === "gartic" ? null : room.settings.lives || null;
   });

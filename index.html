@@ -1545,7 +1545,7 @@
           </div>
           <div class="hide" id="counterattackField">
             <label><input type="checkbox" id="counterattack" value="counterattack" disabled> Counterattack</label>
-            <p>Three good answers in a row send an attack to the highest-scoring available rival. They have 10 seconds to block it, or they will be paralyzed.</p>
+            <p>Who doesn't like attacking each other.</p>
           </div>
           </div>
           <label><input type="checkbox" value="multiple-choice"> Multiple choices</label>
@@ -3187,6 +3187,7 @@
     const SECTION_ROWS = 5;
     const BASE_FORM_GUESS_MODES = new Set(["description", "stats", "question", "number"]);
     const NUMERIC_MODES = new Set(["best", "total", "all", "specific", "height", "weight"]);
+    const BEST_STAT_LABEL_PREFIX = "Best battle stat · ";
     const MODE_CATEGORIES = {
       doodle: {
         title: "Doodle",
@@ -4829,18 +4830,23 @@
       return game.spamDuration ? `Spam Mode · ${round}` : round;
     }
 
-    function roundPromptText(kind, flow) {
+    function roundPromptText(kind, stat) {
       if (kind === "height") return "Guess the height for this Pokemon";
       if (kind === "weight") return "Guess the weight for this Pokemon";
       if (kind === "shiny") return "What colour is the marked pixel in the shiny form?";
-      return flow === "classic" ? "Guess the value for this Pokémon." : "Identify the Pokémon from the clue.";
+      if (kind === "best") return stat ? `Guess the base ${stat} stat.` : "Guess this Pokémon's highest base stat.";
+      if (kind === "specific") return stat ? `Guess the base ${stat} stat.` : "Guess the requested base stat.";
+      if (kind === "total") return "Guess the total base stat for this Pokémon.";
+      if (kind === "all") return "Guess all six base stats for this Pokémon.";
+      return "Identify the Pokémon from the clue.";
     }
 
     function renderPrompt() {
       const p = game.current;
       $("roundTitle").textContent = roundHeading();
       const turnText = game.players.length > 1 && game.kind !== "question" ? `Player ${game.roundResults.length + 1} of ${activePlayers().length} for this Pokemon. ` : "";
-      $("roundMeta").textContent = turnText + roundPromptText(game.kind, game.flow);
+      const stat = game.kind === "best" ? classicTarget().stat : fullStatLabel(game.stat);
+      $("roundMeta").textContent = turnText + roundPromptText(game.kind, stat);
       const prompt = $("prompt");
       if (game.kind === "shiny") {
         const { regular, regularColour, marker } = game.shinyRound;
@@ -4853,8 +4859,6 @@
         return;
       }
       if (game.flow === "classic") {
-        if (game.kind === "best") $("roundMeta").textContent = turnText + `Guess the base ${classicTarget().stat} stat.`;
-        if (game.kind === "specific") $("roundMeta").textContent = turnText + `Guess the base ${fullStatLabel(game.stat)} stat.`;
         prompt.innerHTML = `
           <div>
             <div class="sprite-stage"><img crossorigin="anonymous" src="${p.sprite}" alt="${p.display}"></div>
@@ -4969,7 +4973,7 @@
         const stat = STAT_KEYS.filter(stat => p.stats[stat] === value)
           .map(fullStatLabel)
           .join(" / ");
-        return { label: `Best battle stat · ${stat}`, stat, value, tolerance: 45 };
+        return { label: BEST_STAT_LABEL_PREFIX + stat, stat, value, tolerance: 45 };
       }
       return { label: "Total base stat", value: p.total, tolerance: 140 };
     }
@@ -5768,9 +5772,9 @@
   </script>
   <div class="emote-stream" id="emoteStream" aria-live="polite"></div>
   <script src="./static/invite-qr.js"></script>
-  <script src="./static/online-room.js?v=32"></script>
+  <script src="./static/online-room.js?v=33"></script>
   <script src="./static/online-webrtc.js"></script>
   <script src="./static/online-doodle.js?v=9"></script>
-  <script src="./static/online.js?v=34"></script>
+  <script src="./static/online.js?v=36"></script>
 </body>
 </html>

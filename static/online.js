@@ -331,7 +331,7 @@
     } else if (paralysis) {
       message = "Paralyzed. Answers earn half points until the countdown ends.";
     } else if (now < counter?.blockedUntil) {
-      message = "You blocked the attack!";
+      message = "Attack blocked! Earn 10% more points for 15 seconds.";
     }
     if (notice.textContent !== message) notice.textContent = message;
     notice.classList.toggle("hide", !message);
@@ -346,15 +346,17 @@
       const paralyzed = now < status.paralyzedUntil;
       const labels = [];
       if (incoming) {
-        const label = player.id === room.me
-          ? "Block in" : `Incoming from ${playerName(status.incoming.from)} ·`;
-        labels.push(`${label} ${seconds(status.incoming.deadline)}s`);
+        const remaining = status.incoming.remaining ?? 1;
+        labels.push(`${remaining} answer${remaining === 1 ? "" : "s"} to block · ${seconds(status.incoming.deadline)}s`);
       }
       else if (paralyzed) labels.push(`Paralyzed · ${seconds(status.paralyzedUntil)}s`);
-      else if (now < status.blockedUntil) labels.push("Blocked");
+      else if (now < status.blockedUntil) labels.push(`+10% points · ${seconds(status.blockedUntil)}s`);
       else if (now < status.immuneUntil) labels.push(`Protected · ${seconds(status.immuneUntil)}s`);
       if (now < status.cooldownUntil) labels.push(`Attacked ${playerName(status.lastTarget)} · cooldown ${seconds(status.cooldownUntil)}s`);
-      else if (!paralyzed) labels.push(`Attack streak ${status.streak}/3`);
+      else if (!incoming && !paralyzed) {
+        const required = status.requiredStreak ?? 3;
+        labels.push(status.streak >= required ? `Attack ready · streak ${status.streak}` : `Attack streak ${status.streak}/${required}`);
+      }
       const label = labels.join(" · ");
       if (element.textContent !== label) element.textContent = label;
       element.dataset.threat = Boolean(incoming || paralyzed);
@@ -1338,6 +1340,7 @@
     }
     const canAnswer = room.phase === "guessing" && !locked && player.lives !== 0 && !room.race?.spectating && (!isQuestion || room.questions.active === room.me);
     const canAdvance = room.race ? !room.race.spectating : isHost();
+    const targetLabel = String(room.clue.label || "");
     game = {
       kind: room.mode, flow: NUMERIC_MODES.has(room.mode) ? "classic" : "guess",
       roster: BASE_FORM_GUESS_MODES.has(room.mode) ? pokedex.filter(p => p.isDefault ?? p.id === p.speciesId) : pokedex,
@@ -1348,11 +1351,12 @@
       onlineCanAnswer: canAnswer,
       answerChoices: room.answerChoices,
       questionFinal,
-      onlineTarget: { label: escapeHtml(String(room.clue.label || "")) },
+      onlineTarget: { label: escapeHtml(targetLabel) },
       roundResults: room.answered.map(id => ({ playerIndex: room.players.findIndex(p => p.id === id) }))
     };
     $("roundTitle").textContent = `Round ${room.number}${room.settings.rounds ? ` of ${room.settings.rounds}` : ""}`;
-    $("roundMeta").textContent = roundPromptText(room.mode, game.flow);
+    const stat = room.mode === "best" ? targetLabel.replace(BEST_STAT_LABEL_PREFIX, "") : targetLabel;
+    $("roundMeta").textContent = roundPromptText(room.mode, stat);
     renderHud();
     if (reset || changed || room.mode === "question") showPrompt();
     if (reset) {
@@ -1408,7 +1412,8 @@
           ${result.lostLife ? '<span class="result-life">-1 life</span>' : ""}</div>
           ${result.skipped ? "<p>Skipped this round.</p>" : result.timedOut ? "<p>Time ran out.</p>" : room.mode === "shiny" ? `<p>Picked colour ${colourSwatch(safeColour(guess))}</p>`
             : `<p>Guess: ${escapeHtml(String(guessLabel))}</p>`}
-          ${result.paralyzed ? "<p>Paralysis halved the points for this answer.</p>" : ""}</li>`;
+          ${result.paralyzed ? "<p>Paralysis halved the points for this answer.</p>" : ""}
+          ${result.counterBoosted ? "<p>Blocking an attack added 10% to this answer.</p>" : ""}</li>`;
       }).join("")}</ul></div>`;
     $("feedback").classList.remove("hide");
   }
