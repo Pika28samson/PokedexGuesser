@@ -1,7 +1,7 @@
 (function (root) {
 "use strict";
 
-const { scoreOnlineGuess, validOnlineGuess, hyperDemon } = typeof module === "object" && module.exports
+const { scoreOnlineGuess, scoreChoiceGuess, validOnlineGuess, hyperDemon, choiceModes } = typeof module === "object" && module.exports
   ? require("./online-score.js") : root.PokedexScoring;
 const disconnectLimit = 90_000;
 const marathonModes = Object.freeze({ shadow: 3, best: 2, stats: 1, shiny: 3, measurements: 2,
@@ -86,7 +86,8 @@ function revealWhenReady(room) {
   round.results = room.players.filter(player => round.guesses.has(player.id)).map(player => {
     const guess = round.guesses.get(player.id);
     const turn = round.questions.finalTurn ?? round.questions.history.length + 1;
-    const result = scoreOnlineGuess(room.mode, round.answer, guess, turn);
+    const result = round.answerChoices && hasChoices(room, player)
+      ? scoreChoiceGuess(room.mode, round.answer, guess) : scoreOnlineGuess(room.mode, round.answer, guess, turn);
     const lostLife = !player.hyper && result.lose && player.lives > 0 && player.lives !== null;
     hyperDemon.adjust(player, Date.now(), result.points, result.points === 0);
     if (lostLife) player.lives -= 1;
@@ -126,6 +127,7 @@ function removePlayer(room, player) {
   } else if (room.phase === "lobby" && room.number === undefined) {
     room.players = room.players.filter(member => member !== player);
   } else {
+    hyperDemon.finish(player, Date.now());
     player.departed = true;
     player.lives = 0;
     if (room.phase === "race") {
@@ -179,7 +181,9 @@ function snapshot(room, player) {
     mode: room.mode, matchMode: room.matchMode ?? room.mode, settings: room.settings, sequence: room.sequence, number: room.number,
     serverNow: counterActive || room.settings?.modifiers?.includes("hyper-demon") ? Date.now() : undefined,
     players: room.players.map(({ id, name, avatar, score, wins, total, lives, departed, hyper, counter }) =>
-      ({ id, name, avatar, score, wins, total, lives, departed, hyper, counter: counterActive && !departed && lives !== 0 ? counter : undefined }))
+      ({ id, name, avatar, score, wins, total, lives, departed,
+        hyper: hyper && { ...hyper, history: room.phase === "finished" ? hyper.history : undefined },
+        counter: counterActive && !departed && lives !== 0 ? counter : undefined }))
   };
   if (room.phase === "race") return raceSnapshot(room, player, result);
   if (round?.doodle && doodlePhases.includes(room.phase)) {
@@ -189,6 +193,7 @@ function snapshot(room, player) {
   }
   if (round && ["guessing", "reveal"].includes(room.phase)) {
     result.clue = round.clue;
+    if (room.phase === "guessing" && hasChoices(room, player)) result.answerChoices = round.answerChoices;
     result.answered = [...round.guesses.keys(), ...round.timedOut, ...(round.skipped || [])];
     result.waitingFor = room.players.filter(member => eligible(room, member) && !result.answered.includes(member.id)).map(member => member.id);
     result.secondsLeft = secondsLeft(round);
@@ -239,7 +244,8 @@ function openRound(room, body) {
     }
   }
   room.round = {
-    clue: body.clue, answer, questions: { used: Object.create(null), history: [] }, questionBank: questions,
+    clue: body.clue, answer, answerChoices: readChoices(room, room.mode, body, answer),
+    questions: { used: Object.create(null), history: [] }, questionBank: questions,
     limits: Object.fromEntries([...questions].map(([id, answers]) => [id, answers.length])),
     guesses: new Map(), timedOut: new Set(),
     participants: room.players.filter(player => !player.departed && player.lives !== 0).map(player => player.id)
@@ -251,6 +257,36 @@ function openRound(room, body) {
     nextQuestionPlayer(room, order[(room.number - 2 + order.length) % order.length]);
   } else if (room.round.participants.length) startClock(room);
   else revealWhenReady(room);
+}
+
+function hasChoices(room, player) {
+  return room.settings?.choices?.players.includes(player.id);
+}
+
+function matchesChoice(choice, guess) {
+  return typeof choice === "object" ? choice.id === guess?.id && choice.speciesId === guess?.speciesId : choice === guess;
+}
+
+function readChoices(room, mode, body, answer) {
+  if (!room.settings.choices || !choiceModes.has(mode)) return;
+  const { answerChoices } = body;
+  if (!Array.isArray(answerChoices) || answerChoices.length !== room.settings.choices.count) problem(400, "Invalid answer choices.");
+  const options = answerChoices.map(choice => {
+    if (!validOnlineGuess(mode, choice)) problem(400, "Invalid answer choice.");
+    if (typeof choice !== "object") return typeof choice === "string" ? choice.toLowerCase() : choice;
+    if (typeof choice.label !== "string" || !choice.label.trim() || choice.label.length > 120) problem(400, "Invalid Pokémon name choice.");
+    return { id: choice.id, speciesId: choice.speciesId, label: choice.label };
+  });
+  const distinct = new Set(options.map(choice => typeof choice === "object" ? choice.id : choice));
+  const correct = mode === "shiny" ? answer.colour.toLowerCase() : answer.target?.value ?? answer;
+  if (distinct.size !== options.length || !options.some(choice => matchesChoice(choice, correct))) problem(400, "Answer choices must include the answer once.");
+  return options;
+}
+
+function enforceAnswerChoice(room, player, round, guess) {
+  if (round.answerChoices && hasChoices(room, player) && !round.answerChoices.some(choice => matchesChoice(choice, guess))) {
+    problem(400, "Select one of the answer choices.");
+  }
 }
 
 function readAnswer(mode, body) {
@@ -593,6 +629,7 @@ function raceSnapshot(room, viewer, state) {
     number: run.index + 1,
     sequence: raceSequence(room, player),
     clue: question?.clue,
+    answerChoices: !spectating && run.phase === "guessing" && hasChoices(room, viewer) ? question?.answerChoices : undefined,
     answer: run.phase === "reveal" ? question.answer : undefined,
     results: run.phase === "reveal" ? [run.result] : undefined,
     answered: run.phase === "reveal" ? [player.id] : [],
@@ -685,7 +722,7 @@ function raceAction(room, player, body, now) {
     const request = raceClueRequest(room);
     if (!request || body.sequence !== room.sequence || body.index !== request.index) problem(409, "This clue is no longer needed.");
     const answer = readAnswer(request.mode, body);
-    room.race.clues.push({ mode: request.mode, clue: body.clue, answer });
+    room.race.clues.push({ mode: request.mode, clue: body.clue, answer, answerChoices: readChoices(room, request.mode, body, answer) });
     if (room.race.duration !== undefined) room.race.deadline ??= now + room.race.duration;
     room.race.mode = pickMarathonMode(room.settings.marathonWeights, 1);
     for (const runner of racePlayers(room)) {
@@ -705,9 +742,12 @@ function raceAction(room, player, body, now) {
       if (run.phase !== "guessing") problem(409, "This question is not open for guesses.");
       if (body.action === "skip") completeRaceQuestion(room, player, { points: 0, skipped: true }, now);
       else {
-        const { mode, answer } = room.race.clues[run.index - room.race.first];
+        const question = room.race.clues[run.index - room.race.first];
+        const { mode, answer } = question;
         if (!validOnlineGuess(mode, body.guess)) problem(400, "Enter a valid guess.");
-        const { points } = scoreOnlineGuess(mode, answer, body.guess);
+        enforceAnswerChoice(room, player, question, body.guess);
+        const { points } = question.answerChoices && hasChoices(room, player)
+          ? scoreChoiceGuess(mode, answer, body.guess) : scoreOnlineGuess(mode, answer, body.guess);
         completeRaceQuestion(room, player, { guess: body.guess, points }, now);
       }
     }
@@ -890,7 +930,7 @@ function act(room, player, body) {
       requirePhase(room, "setup");
       requireMode(room, room.mode);
       const modifiers = room.mode === "marathon" ? body.modifiers ?? [] : [];
-      if (!Array.isArray(modifiers) || modifiers.some(modifier => !["hyper-demon", "spam", "counterattack"].includes(modifier))) problem(400, "Choose available Marathon modifiers.");
+      if (!Array.isArray(modifiers) || modifiers.some(modifier => !["hyper-demon", "spam", "counterattack", "multiple-choice"].includes(modifier))) problem(400, "Choose available Marathon modifiers.");
       const spam = modifiers.includes("spam");
       const survival = modifiers.includes("hyper-demon");
       if (spam && survival) problem(400, "Choose either Spam Mode or Hyper Demon.");
@@ -901,6 +941,13 @@ function act(room, player, body) {
       const turnSeconds = spam ? room.settings?.turnSeconds ?? 60 : body.turnSeconds ?? 60;
       if (!integer(lives) || !integer(rounds) || !integer(turnSeconds) || (turnSeconds !== 0 && turnSeconds < 5) || turnSeconds > 600) problem(400, "Enter valid settings. Turn time must be 0 for unlimited or 5 to 600 seconds.");
       const settings = { lives, rounds, turnSeconds, stats: room.stats };
+      if (modifiers.includes("multiple-choice")) {
+        const eligible = room.players.filter(member => !member.departed).map(member => member.id);
+        const { count = 4, players = eligible } = body.choices ?? {};
+        if (!Number.isInteger(count) || count < 3 || count > 5) problem(400, "Choose between three and five answer options.");
+        if (!Array.isArray(players) || !players.length || players.some(id => !eligible.includes(id))) problem(400, "Select at least one player in the room.");
+        settings.choices = { count, players: [...new Set(players)] };
+      }
       if (spam) {
         const minutes = body.spamMinutes ?? 2;
         if (!Number.isFinite(minutes) || minutes < 0.01 || minutes > 1440) problem(400, "Enter a Spam Mode match length between 0.01 and 1440 minutes.");
@@ -951,6 +998,7 @@ function act(room, player, body) {
       if (room.mode === "question" && round.active !== player.id) problem(409, "Wait for your turn.");
       if (body.action === "guess") {
         if (!validOnlineGuess(room.mode, body.guess)) problem(400, "Enter a valid guess.");
+        enforceAnswerChoice(room, player, round, body.guess);
         if (room.mode === "question" && !round.questions.finalTurn && body.guess.id === round.answer.id) {
           round.questions.finalTurn = round.questions.history.length + 1;
           round.questions.firstSolver = player.id;

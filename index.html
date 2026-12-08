@@ -274,11 +274,23 @@
     }
 
     #marathonSetup legend { padding: 0 6px; font-weight: 700; }
+    #marathonFrequencyPanel > summary { cursor: pointer; }
+    #marathonFrequencyPanel[open] > summary { margin-bottom: 10px; }
+    #choicePlayerSettings { margin-top: 8px; display: grid; gap: 5px; }
+    #choiceCountField { margin-top: 8px; max-width: 170px; }
+    .choice-answers { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 116px), 1fr)); gap: 6px; }
+    .choice-answers button[aria-pressed="true"] { background: var(--active-bg); color: var(--active-ink); border-color: var(--blue); }
+    #survivalGraph { margin: 12px 0; }
+    #survivalGraph svg { display: block; width: 100%; max-width: 760px; height: auto; }
+    #survivalGraph text { fill: var(--muted); font: 13px system-ui, sans-serif; }
+    .graph-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; list-style: none; padding: 0; }
+    .graph-legend span { display: inline-block; width: 1rem; margin-right: 6px; border-top: 3px solid currentColor; vertical-align: middle; }
     #marathonModifiers legend { padding: 0 6px; font-weight: 700; }
     #marathonModifiers label { display: flex; align-items: center; gap: 8px; }
     #marathonModifiers input[type="checkbox"] { width: auto; min-height: 0; margin: 0; }
     #marathonModifiers p { margin: .35rem 0 0; color: var(--muted); }
     #marathonModifiers p + label, #spamMinutesField { margin-top: 12px; }
+    #individualModifiers:not(.hide) + label { margin-top: 12px; }
     #spamMinutesField { max-width: 180px; }
     #counterattackField { margin-top: 12px; }
     #counterNotice { margin: 0 0 12px; }
@@ -1221,15 +1233,19 @@
       #gameScreen .game-layout > .prompt { flex: 0 5 auto; }
       #gameScreen .game-layout > .answer-panel { flex: 0 1 auto; }
       #gameScreen .prompt {
+        min-width: 0;
         min-height: 0;
-        max-height: clamp(90px, 27svh, 230px);
         padding: 6px;
         align-items: safe center;
         overflow: auto;
       }
+      #gameScreen .prompt:not(:has(.shiny-clue)) { max-height: clamp(90px, 27svh, 230px); }
+      #gameScreen .prompt:has(.shiny-clue) { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
       #gameScreen .prompt > div:not(.sprite-stage) { max-width: 100%; }
       #gameScreen .sprite-stage { width: min(42vw, 22svh, 205px); min-height: 0; }
       #gameScreen .prompt:has(h2) .sprite-stage { width: min(35vw, 16svh, 158px); }
+      #gameScreen .shiny-clue .sprite-stage { max-width: 100%; margin-inline: auto; }
+      #gameScreen .shiny-clue .colour-sample { display: flex; flex-wrap: wrap; justify-content: center; margin-top: 4px; }
       #gameScreen .prompt h2 { margin: 3px 0 !important; font-size: 1rem; }
       #gameScreen .prompt p { margin: 3px 0; font-size: .8rem; }
       #gameScreen .prompt .big-number { font-size: clamp(1.45rem, 8vw, 3.4rem) !important; overflow-wrap: anywhere; }
@@ -1287,10 +1303,7 @@
         display: grid;
         grid-template-columns: minmax(86px, 2fr) minmax(0, 3fr);
       }
-      #gameScreen .game-layout:has(#shinyAnswer:not(.hide), .allStat) .prompt {
-        max-height: 42svh;
-        min-width: 0;
-      }
+      #gameScreen .game-layout:has(.allStat) .prompt { max-height: 42svh; }
       #gameScreen .game-layout:has(#shinyAnswer:not(.hide), .allStat) .sprite-stage { max-width: 100%; }
       #gameScreen .game-layout:has(#shinyAnswer:not(.hide), .allStat) .turn-actions { flex-wrap: wrap; }
       #gameScreen .game-layout:has(#shinyAnswer:not(.hide), .allStat) .turn-actions button { flex: 1 1 72px; }
@@ -1302,7 +1315,7 @@
 
     @media (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) {
       #gameScreen .game-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-      #gameScreen .prompt { max-height: 53svh; }
+      #gameScreen .prompt:not(:has(.shiny-clue)) { max-height: 53svh; }
       #gameScreen .sprite-stage { width: min(40vw, 45svh); }
       #gameScreen .prompt:has(h2) .sprite-stage { width: min(35vw, 29svh); }
       #gameScreen #classicAnswer .row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -1508,21 +1521,24 @@
           </div>
         </div>
         <fieldset class="hide" id="marathonSetup">
-          <legend>Marathon frequencies</legend>
-          <p>Higher numbers make a mode more likely. Set a mode to 0 to turn it off. Chances are rounded.</p>
-          <div class="marathon-tools">
-            <button class="ghost" type="button" id="marathonEqual">Make enabled modes equal</button>
-            <button class="ghost" type="button" id="marathonReset">Reset to defaults</button>
-          </div>
-          <div class="grid" id="marathonWeights"></div>
+          <legend>Marathon</legend>
+          <details id="marathonFrequencyPanel">
+            <summary>Mode probabilities</summary>
+            <div class="marathon-tools">
+              <button class="ghost" type="button" id="marathonEqual">Make enabled modes equal</button>
+              <button class="ghost" type="button" id="marathonReset">Reset to defaults</button>
+            </div>
+            <div class="grid" id="marathonWeights"></div>
+          </details>
           <p id="marathonError" role="status"></p>
         </fieldset>
         <fieldset class="hide" id="marathonModifiers" disabled>
           <legend>Special modifiers</legend>
+          <div id="individualModifiers">
           <label><input type="checkbox" value="hyper-demon"> Hyper Demon</label>
-          <p>Start with 500 points. The drain starts at 4 points per second, rises by 0.1 every 6 seconds, and rises by another 0.2 for each skip or zero-point answer.</p>
+          <p>Survive as long as you can.</p>
           <label><input type="checkbox" value="spam"> Spam Mode</label>
-          <p>Answer as many questions as you can before time runs out. Skip or guess wrong without losing points.</p>
+          <p>Just spam.</p>
           <div class="field hide" id="spamMinutesField">
             <label for="spamMinutes">Match length (minutes)</label>
             <input id="spamMinutes" type="number" inputmode="decimal" min="0.01" max="1440" step="any" value="2" disabled required>
@@ -1530,6 +1546,18 @@
           <div class="hide" id="counterattackField">
             <label><input type="checkbox" id="counterattack" value="counterattack" disabled> Counterattack</label>
             <p>Three good answers in a row send an attack to the highest-scoring available rival. They have 10 seconds to block it, or they will be paralyzed.</p>
+          </div>
+          </div>
+          <label><input type="checkbox" value="multiple-choice"> Multiple choices</label>
+          <p>For beginners or faster pace.</p>
+          <div class="field hide" id="choiceCountField">
+            <label for="choiceCount">Number of choices</label>
+            <input id="choiceCount" type="number" min="3" max="5" step="1" value="4" required disabled>
+          </div>
+          <div class="hide" id="choicePlayerSettings" role="group" aria-label="Players with multiple choices">
+            <strong>Players with multiple choices</strong>
+            <div id="choicePlayers"></div>
+            <p id="choicePlayerError" class="setup-error hide" role="alert">Select at least one player.</p>
           </div>
         </fieldset>
         <button class="primary" type="submit">Start game</button>
@@ -1673,6 +1701,7 @@
             <input id="pokemonSearch" autocomplete="off" aria-label="Search Pokémon" placeholder="Search by Pokémon name or Pokédex number">
             <div class="suggestions" id="suggestions"></div>
           </div>
+          <div id="multipleChoiceAnswer" class="choice-answers hide" role="group" aria-label="Answer choices"></div>
           <div class="feedback hide" id="feedback" aria-live="polite"></div>
           <div class="turn-actions">
             <button class="primary" id="submitAnswer">Submit guess</button>
@@ -1693,6 +1722,7 @@
           <button class="ghost hide" id="leaveOnlineResult">Leave room</button>
         </div>
         <div class="hide" id="onlineRecap"></div>
+        <figure class="hide" id="survivalGraph"></figure>
         <div id="finalScores"></div>
       </div>
     </section>
@@ -3094,9 +3124,9 @@
 [10326,678,"meowstic-female-mega",0,6,["psychic"],"meowstic"]
 ]
   </script>
-  <script src="./static/online-score.js?v=7"></script>
+  <script src="./static/online-score.js?v=9"></script>
   <script>
-    const { shinyPoints, questionScore, scoreOnlineGuess, hyperDemon } = window.PokedexScoring;
+    const { shinyPoints, questionScore, scoreOnlineGuess, scoreChoiceGuess, hyperDemon, choiceModes, numberChoices } = window.PokedexScoring;
     const API = "https://pokeapi.co/api/v2";
     const SPRITE_ROOT = "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/";
     const CACHE_KEY = "pokedex-guesser-cache-v5";
@@ -3812,7 +3842,28 @@
 
     function readMarathonModifiers() {
       const field = $("marathonModifiers");
-      return field.disabled ? [] : [...field.querySelectorAll('input[type="checkbox"]:checked:not(:disabled)')].map(input => input.value);
+      return field.disabled ? [] : [...field.querySelectorAll('input[type="checkbox"]:checked:not(:disabled):not([data-choice-player])')].map(input => input.value);
+    }
+
+    function individualMarathonModifier(modifiers = readMarathonModifiers()) {
+      return modifiers.find(modifier => modifier === "spam" || modifier === "hyper-demon");
+    }
+
+    function renderChoicePlayers(players, selected) {
+      const container = $("choicePlayers");
+      const current = [...container.querySelectorAll("input")];
+      if (selected === undefined && current.length === players.length && current.every((input, i) => input.value === players[i].id)) return;
+      const beenUnchecked = new Set(current.filter(input => !input.checked).map(input => input.value));
+      container.innerHTML = players.map(({ id, name }) =>
+        `<label><input type="checkbox" data-choice-player value="${escapeHtml(id)}" ${(selected ? selected.includes(id) : !beenUnchecked.has(id)) ? "checked" : ""}> ${escapeHtml(name)}</label>`
+      ).join("");
+    }
+
+    function readChoiceSettings() {
+      if (!readMarathonModifiers().includes("multiple-choice")) return;
+      const count = $("choiceCount").valueAsNumber;
+      const players = [...$("choicePlayers").querySelectorAll("input:checked")].map(input => input.value);
+      return { count, players };
     }
 
     function updateMarathonModifiers() {
@@ -3824,6 +3875,11 @@
       const counter = $("counterattack");
       counter.disabled = !online || !individual;
       if (counter.disabled) counter.checked = false;
+      const choices = modifiers.includes("multiple-choice");
+      $("choiceCountField").classList.toggle("hide", !choices);
+      $("choiceCount").disabled = !choices;
+      $("choicePlayerSettings").classList.toggle("hide", !online || !choices);
+      $("choicePlayerError").classList.add("hide");
       for (const id of ["startingLives", "roundLimit"]) {
         $(`${id}Field`).classList.toggle("hide", individual);
         $(id).disabled = individual;
@@ -3834,18 +3890,27 @@
       $("turnSeconds").disabled = hideTurnTime;
     }
 
-    function showMarathonSetup(kind, online, saved, players = 1, modifiers = [], spamMinutes) {
+    function showMarathonSetup(kind, online, saved, players = 1, modifiers = [], spamMinutes, choiceSettings, members = []) {
       const field = $("marathonSetup");
       field.classList.toggle("hide", kind !== "marathon");
       field.disabled = kind !== "marathon";
       const modifierField = $("marathonModifiers");
-      modifierField.disabled = field.disabled || (!online && players !== 1);
+      modifierField.disabled = field.disabled;
       modifierField.classList.toggle("hide", modifierField.disabled);
+      $("marathonFrequencyPanel").open = false;
+      const individual = online || players === 1;
+      $("individualModifiers").classList.toggle("hide", !individual);
+      for (const input of $("individualModifiers").querySelectorAll('input[type="checkbox"]')) input.disabled = !individual;
       $("counterattackField").classList.toggle("hide", !online || field.disabled);
-      for (const input of modifierField.querySelectorAll('input[type="checkbox"]')) input.checked = modifiers.includes(input.value);
+      for (const input of modifierField.querySelectorAll('input[type="checkbox"]:not([data-choice-player])')) {
+        input.checked = modifiers.includes(input.value) && (individual || !$("individualModifiers").contains(input));
+      }
       if (spamMinutes !== undefined) $("spamMinutes").value = spamMinutes;
+      $("choiceCount").value = choiceSettings?.count ?? 4;
+      renderChoicePlayers(members, choiceSettings?.players ?? null);
       updateMarathonModifiers();
       if (kind !== "marathon") return;
+      const preferences = storedMarathonWeights();
       const { marathonModes, marathonWeight, maxMarathonFrequency, doodleModes } = window.PokedexRooms;
       const choices = Object.entries(marathonModes).filter(([mode]) => online || !doodleModes.has(mode));
       const savedMax = Math.max(0, ...Object.values(saved ?? {}));
@@ -3854,7 +3919,9 @@
       $("marathonWeights").innerHTML = choices.map(([mode, defaultWeight]) => {
         const label = marathonLabels[mode];
         const weight = marathonWeight(saved, mode) ?? defaultWeight * scale;
-        const frequency = weight > 0 ? Math.max(1, Math.round(weight / scale)) : 0;
+        const preferred = preferences[mode];
+        const frequency = Number.isInteger(preferred) && preferred >= 0 && preferred <= maxMarathonFrequency
+          ? preferred : weight > 0 ? Math.min(maxMarathonFrequency, Math.max(1, Math.round(weight / scale))) : 0;
         return `<div class="marathon-mode" data-mode-frequency="${mode}" data-frequency="${frequency}">
           <div><strong>${label}</strong><small></small></div>
           <div class="marathon-stepper" role="group" aria-label="${label} frequency">
@@ -3871,10 +3938,23 @@
       return [...$("marathonWeights").children];
     }
 
+    const marathonWeightsKey = "pokedex-guesser-marathon-weights";
+    function storedMarathonWeights() {
+      try { return JSON.parse(localStorage.getItem(marathonWeightsKey)) || {}; } catch { return {}; }
+    }
+
+    function marathonWeightValues() {
+      return Object.fromEntries(marathonRows().map(row => [row.dataset.modeFrequency, Number(row.dataset.frequency)]));
+    }
+
+    function saveMarathonWeights() {
+      try { localStorage.setItem(marathonWeightsKey, JSON.stringify({ ...storedMarathonWeights(), ...marathonWeightValues() })); } catch {}
+    }
+
     function updateMarathonOdds(players = marathonPlayerCount) {
       marathonPlayerCount = players;
       const { marathonModes, marathonOptions, maxMarathonFrequency, doodleModes } = window.PokedexRooms;
-      const [modifier] = readMarathonModifiers();
+      const modifier = individualMarathonModifier();
       const rows = marathonRows();
       const available = new Set(marathonOptions(marathonModes, modifier ? 1 : players).map(([mode]) => mode));
       const total = rows.reduce((sum, row) => available.has(row.dataset.modeFrequency) ? sum + Number(row.dataset.frequency) : sum, 0);
@@ -3899,10 +3979,10 @@
     }
 
     function readMarathonWeights() {
-      const rows = marathonRows();
-      const weights = Object.fromEntries(rows.map(row => [row.dataset.modeFrequency, Number(row.dataset.frequency)]));
-      const players = readMarathonModifiers().length ? 1 : marathonPlayerCount;
+      const weights = marathonWeightValues();
+      const players = individualMarathonModifier() ? 1 : marathonPlayerCount;
       if (window.PokedexRooms.marathonOptions(weights, players).length) return weights;
+      $("marathonFrequencyPanel").open = true;
       $("marathonWeights").querySelector('button[aria-disabled="false"]')?.focus();
     }
 
@@ -3914,13 +3994,13 @@
         return;
       }
       const players = Number($("playerMode").value);
-      const modifiers = selectedMode === "marathon" && players === 1 ? readMarathonModifiers() : [];
+      const modifiers = selectedMode === "marathon" ? readMarathonModifiers() : [];
       const survival = modifiers.includes("hyper-demon");
       const spamDuration = modifiers.includes("spam") ? Math.round($("spamMinutes").valueAsNumber * 60_000) : undefined;
       const startingLives = $("startingLives").valueAsNumber;
       const lives = survival ? 1 : spamDuration || startingLives === 0 ? Infinity : startingLives;
       const rounds = $("roundLimit").valueAsNumber;
-      const roundLimit = modifiers.length || rounds === 0 ? Infinity : rounds;
+      const roundLimit = survival || spamDuration || rounds === 0 ? Infinity : rounds;
       const kind = selectedMode;
       const marathonWeights = kind === "marathon" ? readMarathonWeights() : undefined;
       if (kind === "marathon" && !marathonWeights) return;
@@ -3932,6 +4012,7 @@
         flow,
         kind,
         marathonWeights,
+        choiceSettings: selectedMode === "marathon" ? readChoiceSettings() : undefined,
         spamDuration,
         roster,
         players: Array.from({ length: players }, (_, i) => ({
@@ -3986,6 +4067,8 @@
       $("shinyAnswer").classList.add("hide");
       $("questionAnswer").classList.add("hide");
       $("nameAnswer").classList.add("hide");
+      $("multipleChoiceAnswer").classList.add("hide");
+      session.answerChoices = undefined;
       $("suggestions").classList.remove("active");
       renderHud();
       $("roundTitle").textContent = roundHeading();
@@ -4007,10 +4090,13 @@
           session.current = sectionRound.pokemon;
           session.section = sectionRound.section;
         } else {
-          const pokemon = await prepareRoundPokemon(rand(session.roster), session.kind);
+          const pokemon = await prepareQuizPokemon(session.roster, session.kind, session.choiceSettings);
           if (game !== session) return;
           session.current = pokemon;
           if (session.kind === "pixel") session.pixelImage = await makePixelatedImage(pokemon);
+        }
+        if (session.choiceSettings && game === session) {
+          session.answerChoices = await buildAnswerChoices(session, session.choiceSettings.count, session.roster);
         }
       } catch {
         if (game !== session) return;
@@ -4097,6 +4183,35 @@
     function survivalSummary(player) {
       const time = formatSurvivalTime(hyperDemon.finishRank(player));
       return `Time survived ${time} · ${player.hyper.rounds} ${player.hyper.rounds === 1 ? "round" : "rounds"} survived`;
+    }
+
+    function renderSurvivalGraph(players) {
+      const figure = $("survivalGraph");
+      const lines = players.filter(player => player.hyper).map((player, index) => ({
+        name: player.name,
+        colour: ["#368df0", "#e05257", "#32a477", "#bd7de4", "#ed9d36", "#36b9c6"][index],
+        points: hyperDemon.pointsOverTime(player.hyper)
+      }));
+      figure.classList.toggle("hide", !lines.length);
+      if (!lines.length) { figure.replaceChildren(); return; }
+      const duration = lines.reduce((max, line) => Math.max(max, line.points.at(-1)[0]), 1);
+      const peak = lines.reduce((max, line) => line.points.reduce((top, [, points]) => Math.max(top, points), max), 500);
+      const timeStep = Math.max(1, Math.ceil(duration / 4000));
+      const scoreStep = Math.ceil(peak / 400) * 100;
+      const x = time => 58 + time / (timeStep * 4000) * 476;
+      const y = points => 197 - points / (scoreStep * 4) * 175;
+      const ticks = Array.from({ length: 5 }, (_, i) => `<path d="M58,${y(i * scoreStep)}H534" stroke="var(--line)"/>
+        <text x="51" y="${y(i * scoreStep) + 4}" text-anchor="end">${i * scoreStep}</text>
+        <text x="${x(i * timeStep * 1000)}" y="215" text-anchor="middle">${formatSurvivalTime(i * timeStep * 1000)}</text>`).join("");
+      const art = lines.map(({ points, colour }) => {
+        const path = points.map(([time, score], i) => `${i ? "L" : "M"}${x(time).toFixed(2)},${y(score).toFixed(2)}`).join(" ");
+        const [time, score] = points.at(-1);
+        return `<path d="${path}" stroke="${colour}" stroke-width="2.5" fill="none"/><circle cx="${x(time)}" cy="${y(score)}" r="3" fill="${colour}"/>`;
+      }).join("");
+      figure.innerHTML = `<figcaption><strong>Hyper Demon points over time</strong></figcaption>
+        <svg viewBox="0 0 555 242" role="img" aria-label="Points over elapsed time for each player">
+        <text x="58" y="14">Points</text>${ticks}${art}<text x="296" y="237" text-anchor="middle">Time elapsed</text></svg>
+        <ul class="graph-legend">${lines.map(({ name, colour }) => `<li><span style="color:${colour}" aria-hidden="true"></span>${escapeHtml(name)}</li>`).join("")}</ul>`;
     }
 
     let localSpamDisplay, localSpamExpiry;
@@ -4229,13 +4344,28 @@
       return sprites.length ? { ...detail, sprite: sprites[0][0] } : detail;
     }
 
+    async function prepareQuizPokemon(roster, kind, choices) {
+      if (!choices || !["height", "weight", "stats"].includes(kind)) return prepareRoundPokemon(rand(roster), kind);
+      for (const candidate of shuffledChoices(roster).slice(0, 12)) {
+        if (kind === "stats") {
+          const matchingNames = new Set(roster.filter(pokemon => pokemon.id !== candidate.id && matchingStatsRegionAndType(candidate, pokemon))
+            .map(pokemon => pokemon.display));
+          if (matchingNames.size >= choices.count - 1) return prepareRoundPokemon(candidate, kind);
+          continue;
+        }
+        const pokemon = await prepareRoundPokemon(candidate, kind);
+        if (pokemon[kind] > 0) return pokemon;
+      }
+      throw new Error("Could not prepare this question with answer choices.");
+    }
+
     async function chooseShinyRound(session, previousPokemon) {
       const candidates = pokedex.filter(pokemon => pokemon.id !== previousPokemon?.id);
       if (!candidates.length && previousPokemon) candidates.push(previousPokemon);
       for (let attempt = 0; attempt < 10 && candidates.length && game === session; attempt++) {
         const [pokemon] = candidates.splice(Math.floor(Math.random() * candidates.length), 1);
         const artwork = await loadShinyArtwork(pokemon);
-        if (artwork) return { pokemon, artwork };
+        if (artwork && (!session.choiceSettings || await secondaryShinyColour(artwork))) return { pokemon, artwork };
       }
       return null;
     }
@@ -4493,6 +4623,95 @@
       return `<span class="colour-sample"><span class="colour-swatch" style="background:${hex}" aria-hidden="true"></span><code>${hex.toUpperCase()}</code></span>`;
     }
 
+    function shuffledChoices(values) {
+      const shuffled = [...values];
+      for (let i = shuffled.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+      }
+      return shuffled;
+    }
+
+    const hexColour = (red, green, blue) => `#${[red, green, blue].map(value => value.toString(16).padStart(2, "0")).join("")}`;
+    const choiceRegion = pokemon => pokemon.originRegion || pokemon.region || GENERATION_REGIONS[pokemon.generation] || pokemon.generation;
+    const matchingStatsRegionAndType = (answer, candidate) =>
+      choiceRegion(answer) === choiceRegion(candidate) && candidate.types.some(type => answer.types.includes(type));
+
+    async function secondaryShinyColour(artwork) {
+      if ("secondaryColour" in artwork) return artwork.secondaryColour;
+      const { data } = spritePixels(await loadImage(artwork.shiny));
+      const counts = new Map();
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] < 192) continue;
+        const key = (data[i] << 16) | (data[i + 1] << 8) | data[i + 2];
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
+      const ranked = [...counts].sort((a, b) => b[1] - a[1]);
+      artwork.secondaryColour = ranked.map(([value]) => `#${value.toString(16).padStart(6, "0")}`)
+        .find(colour => shinyPoints(colour, artwork.shinyColour) === 0) ?? null;
+      return artwork.secondaryColour;
+    }
+
+    async function buildAnswerChoices(session, count, roster) {
+      const { kind, current } = session;
+      if (!choiceModes.has(kind)) return;
+      if (NUMERIC_MODES.has(kind)) return numberChoices(classicTarget(session).value, count);
+      if (kind === "shiny") {
+        const answer = session.shinyRound.shinyColour.toLowerCase();
+        const secondary = await secondaryShinyColour(session.shinyRound);
+        const options = new Set([answer, secondary]);
+        const consider = colour => { if (shinyPoints(colour, answer) <= 30) options.add(colour); };
+        for (let tries = 0; tries < 100 && options.size < count; tries++) {
+          consider(hexColour(...Array.from({ length: 3 }, () => Math.floor(Math.random() * 256))));
+        }
+        for (const colour of ["#ffffff", "#000000", "#ff0000", "#00ff00", "#0000ff", "#ff00ff", "#00ffff", "#ffff00"]) {
+          if (options.size >= count) break;
+          consider(colour);
+        }
+        if (!secondary || options.size !== count) throw new Error("Could not prepare shiny choices.");
+        return shuffledChoices(options);
+      }
+
+      const normalise = name => name.toLowerCase().replace(/[^a-z0-9]/g, "");
+      const name = normalise(current.display);
+      const sharesType = pokemon => pokemon.types.some(type => current.types.includes(type));
+      const seen = new Set([name]);
+      const candidates = shuffledChoices(roster).filter(pokemon => {
+        const label = normalise(pokemon.display);
+        if (pokemon.id === current.id || seen.has(label) || (kind === "number" && pokemon.speciesId === current.speciesId)) return false;
+        seen.add(label);
+        return true;
+      });
+      const similarity = pokemon => {
+        const other = normalise(pokemon.display);
+        let prefix = 0;
+        while (prefix < name.length && name[prefix] === other[prefix]) prefix++;
+        return 4 * prefix + 6 * Number(sharesType(pokemon)) + 3 * Number(choiceRegion(pokemon) === choiceRegion(current))
+          + 10 / (1 + Math.abs(pokemon.speciesId - current.speciesId) / 20);
+      };
+      let distractors;
+      if (kind === "stats") {
+        const local = candidates.filter(pokemon => matchingStatsRegionAndType(current, pokemon));
+        const verified = [];
+        for (let i = 0; i < local.length && (i < 12 || verified.length < count - 1); i += 6) {
+          const batch = await Promise.allSettled(local.slice(i, i + 6).map(hydratePokemon));
+          for (const result of batch) if (result.status === "fulfilled") verified.push(result.value);
+        }
+        const distance = pokemon => STAT_KEYS.reduce((sum, stat) => sum + Math.abs(current.stats[stat] - pokemon.stats[stat]), 0)
+          + 8 * Math.abs(Math.log((pokemon.height + .1) / (current.height + .1)))
+          + 8 * Math.abs(Math.log((pokemon.weight + .1) / (current.weight + .1)));
+        const closest = verified.sort((a, b) => distance(a) - distance(b)).slice(0, count + 2);
+        if (closest.length < count - 1) throw new Error("Could not find enough matching stat choices.");
+        distractors = shuffledChoices(closest);
+      } else {
+        const distance = pokemon => Math.abs(pokemon.speciesId - current.speciesId);
+        candidates.sort(kind === "number" ? (a, b) => distance(a) - distance(b) : (a, b) => similarity(b) - similarity(a));
+        distractors = shuffledChoices(candidates.slice(0, count + 4));
+      }
+      const unique = [...new Map(distractors.map(pokemon => [pokemon.id, pokemon])).values()];
+      return shuffledChoices([current, ...unique.slice(0, count - 1)]).map(({ id, speciesId, display }) => ({ id, speciesId, label: display }));
+    }
+
     async function chooseSectionRound() {
       const shuffled = pokedex.slice().sort(() => Math.random() - .5);
       for (const pokemon of shuffled.slice(0, 12)) {
@@ -4610,15 +4829,21 @@
       return game.spamDuration ? `Spam Mode · ${round}` : round;
     }
 
+    function roundPromptText(kind, flow) {
+      if (kind === "height") return "Guess the height for this Pokemon";
+      if (kind === "weight") return "Guess the weight for this Pokemon";
+      if (kind === "shiny") return "What colour is the marked pixel in the shiny form?";
+      return flow === "classic" ? "Guess the value for this Pokémon." : "Identify the Pokémon from the clue.";
+    }
+
     function renderPrompt() {
       const p = game.current;
       $("roundTitle").textContent = roundHeading();
       const turnText = game.players.length > 1 && game.kind !== "question" ? `Player ${game.roundResults.length + 1} of ${activePlayers().length} for this Pokemon. ` : "";
-      $("roundMeta").textContent = turnText + (game.flow === "classic" ? "Guess the value for this Pokemon." : "Identify the Pokemon from the clue.");
+      $("roundMeta").textContent = turnText + roundPromptText(game.kind, game.flow);
       const prompt = $("prompt");
       if (game.kind === "shiny") {
         const { regular, regularColour, marker } = game.shinyRound;
-        $("roundMeta").textContent = turnText + "What colour is the marked pixel in the shiny form?";
         prompt.innerHTML = `
           <div class="shiny-clue">
             <div class="sprite-stage">${markedSprite(regular, p.display, marker)}</div>
@@ -4678,6 +4903,16 @@
     }
 
     function renderAnswerControls() {
+      const choicePanel = $("multipleChoiceAnswer");
+      choicePanel.classList.toggle("hide", !game.answerChoices);
+      if (game.answerChoices) {
+        for (const id of ["classicAnswer", "shinyAnswer", "questionAnswer", "nameAnswer"]) $(id).classList.add("hide");
+        choicePanel.innerHTML = game.answerChoices.map((choice, index) => {
+          const label = typeof choice === "string" ? colourSwatch(choice) : typeof choice === "number" ? choice : escapeHtml(choice.label);
+          return `<button type="button" aria-pressed="false" data-answer-choice="${index}">${label}</button>`;
+        }).join("");
+        return;
+      }
       const classic = game.flow === "classic";
       const shiny = game.kind === "shiny";
       $("classicAnswer").classList.toggle("hide", !classic);
@@ -4747,9 +4982,16 @@
         submitQuestionMode();
         return;
       }
-      const result = game.kind === "shiny" ? submitShiny() : game.flow === "classic" ? submitClassic() : submitName();
+      const choice = selectedAnswerChoice();
+      if (game.answerChoices && choice === undefined) return badInput("Select an answer first.");
+      const result = game.kind === "shiny" ? submitShiny(choice) : game.flow === "classic" ? submitClassic(choice) : submitName(choice);
       if (!result) return;
       lockOfflineResult(result);
+    }
+
+    function selectedAnswerChoice() {
+      const selected = $("multipleChoiceAnswer").querySelector('[aria-pressed="true"]');
+      return selected ? game.answerChoices?.[Number(selected.dataset.answerChoice)] : undefined;
     }
 
     function canSubmitLocalRound() {
@@ -4793,7 +5035,7 @@
     function finishTurn(nextPlayer) {
       const nextName = game.players[nextPlayer]?.name;
       game.awaitingNext = true;
-      for (const id of ["classicAnswer", "shinyAnswer", "questionAnswer", "nameAnswer", "submitAnswer", "skipRound"]) {
+      for (const id of ["classicAnswer", "shinyAnswer", "questionAnswer", "nameAnswer", "multipleChoiceAnswer", "submitAnswer", "skipRound"]) {
         $(id).classList.add("hide");
       }
       $("suggestions").classList.remove("active");
@@ -4877,19 +5119,21 @@
       updateShinyPicker();
     }
 
-    function submitShiny() {
-      const guess = readShinyGuess();
+    function submitShiny(choice) {
+      const guess = choice ?? readShinyGuess();
       if (!guess) return invalidShinyGuess();
-      const points = shinyPoints(guess, game.shinyRound.shinyColour);
+      const colour = game.shinyRound.shinyColour;
+      const points = choice === undefined ? shinyPoints(guess, colour) : scoreChoiceGuess("shiny", { colour }, guess).points;
       return {
         points,
         lose: points === 0,
-        message: guess.toLowerCase() === game.shinyRound.shinyColour ? "Exact colour match!" : points ? "Points awarded for colour closeness." : "Too far from the shiny colour.",
+        message: guess.toLowerCase() === colour.toLowerCase() ? "Exact colour match!"
+          : choice !== undefined ? "Wrong colour." : points ? "Points awarded for colour closeness." : "Too far from the shiny colour.",
         answerHtml: `<div>Your pick ${colourSwatch(guess)}</div>`
       };
     }
 
-    function submitClassic() {
+    function submitClassic(choice) {
       const p = game.current;
       let points = 0;
       let message = "";
@@ -4910,11 +5154,13 @@
         `).join("")}</div>`;
         message = `${p.display}'s full stat answer is shown below. Total miss: ${round(totalDiff)}.`;
       } else {
-        const guess = Number($("numericGuess").value);
-        if ($("numericGuess").value.trim() === "" || Number.isNaN(guess)) return badInput("Enter a numeric guess.");
+        const input = $("numericGuess");
+        const guess = choice ?? input?.valueAsNumber;
+        if (!Number.isFinite(guess)) return badInput("Enter a numeric guess.");
         const target = classicTarget();
         const diff = Math.abs(guess - target.value);
-        ({ points, lose } = scoreOnlineGuess(game.kind, { target }, guess));
+        const scoreGuess = choice === undefined ? scoreOnlineGuess : scoreChoiceGuess;
+        ({ points, lose } = scoreGuess(game.kind, { target }, guess));
         answerHtml = `<div class="answer-list">
           <div class="answer-row"><strong>Actual answer</strong>: ${target.value}</div>
           <div class="answer-row"><strong>Your guess</strong>: ${round(guess)}</div>
@@ -5034,15 +5280,15 @@
       return "";
     }
 
-    function submitName() {
-      const guess = resolvePokemonGuess();
+    function submitName(choice) {
+      const guess = choice ? { ...choice, display: choice.label } : resolvePokemonGuess();
       if (!guess) return badInput("Choose a Pokemon from the search list.");
       const correct = guess.id === game.current.id;
       if (game.kind === "number") {
         const diff = Math.abs(guess.speciesId - game.current.speciesId);
         const exact = diff === 0;
         return {
-          ...scoreOnlineGuess("number", game.current, guess),
+          ...(choice ? scoreChoiceGuess : scoreOnlineGuess)("number", game.current, guess),
           message: exact
             ? `Exact match! #${game.current.speciesId} is ${game.current.display}.`
             : `You guessed ${guess.display} (#${guess.speciesId}), ${diff} away from #${game.current.speciesId} (${game.current.display}).`,
@@ -5179,6 +5425,7 @@
       const multiplayer = game.players.length > 1;
       const best = game.players.slice().sort(hyperDemon.compareResults)[0];
       const results = game.players.map(player => ({ ...player, winner: multiplayer && hyperDemon.compareResults(player, best) === 0 }));
+      renderSurvivalGraph(results);
       if (multiplayer && quit) unfinishedResult = results;
       if (multiplayer && !quit) recordMultiplayerResult(results);
       const tied = results.filter(player => player.winner).length > 1;
@@ -5391,16 +5638,19 @@
       if (!button || button.getAttribute("aria-disabled") === "true") return;
       const row = button.closest("[data-mode-frequency]");
       row.dataset.frequency = Number(row.dataset.frequency) + Number(button.dataset.frequencyStep);
+      saveMarathonWeights();
       updateMarathonOdds();
     });
     $("marathonEqual").addEventListener("click", () => {
       for (const row of marathonRows()) {
         if (Number(row.dataset.frequency) > 0 && !row.querySelector("button").disabled) row.dataset.frequency = 1;
       }
+      saveMarathonWeights();
       updateMarathonOdds();
     });
     $("marathonReset").addEventListener("click", () => {
       for (const row of marathonRows()) row.dataset.frequency = window.PokedexRooms.marathonModes[row.dataset.modeFrequency];
+      saveMarathonWeights();
       updateMarathonOdds();
     });
     $("gameSetup").addEventListener("submit", e => {
@@ -5421,6 +5671,11 @@
     });
     $("cancelStats").addEventListener("click", () => $("statDialog").close());
     $("submitAnswer").addEventListener("click", submitAnswer);
+    $("multipleChoiceAnswer").addEventListener("click", event => {
+      const selected = event.target.closest("[data-answer-choice]");
+      if (!selected) return;
+      for (const button of $("multipleChoiceAnswer").children) button.setAttribute("aria-pressed", String(button === selected));
+    });
     $("skipRound").addEventListener("click", skipRound);
     $("marathonModifiers").addEventListener("change", event => {
       if (event.target.type !== "checkbox") return;
@@ -5509,9 +5764,9 @@
   </script>
   <div class="emote-stream" id="emoteStream" aria-live="polite"></div>
   <script src="./static/invite-qr.js"></script>
-  <script src="./static/online-room.js?v=29"></script>
+  <script src="./static/online-room.js?v=31"></script>
   <script src="./static/online-webrtc.js"></script>
   <script src="./static/online-doodle.js?v=9"></script>
-  <script src="./static/online.js?v=32"></script>
+  <script src="./static/online.js?v=34"></script>
 </body>
 </html>

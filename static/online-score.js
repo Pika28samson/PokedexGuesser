@@ -117,7 +117,7 @@
   const hyperAnswerPenalty = 0.2;
 
   const hyperDemon = {
-    create: () => ({ balance: 500, startedAt: null, measuredAt: null, endedAt: null, penalties: 0, rounds: 0 }),
+    create: () => ({ balance: 500, startedAt: null, measuredAt: null, endedAt: null, penalties: 0, rounds: 0, history: [] }),
     start(state, now) {
       if (state.startedAt === null) state.startedAt = state.measuredAt = now;
     },
@@ -163,9 +163,11 @@
       if (!player.hyper) { player.score += points; return; }
       this.settle(player, now);
       if (player.hyper.endedAt !== null || player.departed) return;
-      player.hyper.balance += points;
-      if (penalty) player.hyper.penalties += 1;
-      player.score = Math.ceil(player.hyper.balance);
+      const state = player.hyper;
+      state.balance += points;
+      if (penalty) state.penalties += 1;
+      if (state.startedAt !== null) (state.history ??= []).push([now - state.startedAt, state.balance, state.penalties]);
+      player.score = Math.ceil(state.balance);
     },
     finish(player, now) {
       if (!player.hyper) return;
@@ -175,12 +177,46 @@
     finishRank(player) {
       return player.hyper ? player.hyper.endedAt - (player.hyper.startedAt ?? player.hyper.endedAt) : player.score;
     },
+    pointsOverTime(state) {
+      const start = state.startedAt ?? state.endedAt ?? 0;
+      const end = (state.endedAt ?? start) - start;
+      const points = [[0, 500]];
+      let from = { startedAt: 0, endedAt: null, measuredAt: 0, balance: 500, penalties: 0 };
+      const ramp = hyperDrainInterval * 1000;
+      const history = [...(state.history ?? []), [end, state.balance, state.penalties]];
+      for (const [index, [time, balance, penalties]] of history.entries()) {
+        for (let sample = (Math.floor(from.measuredAt / ramp) + 1) * ramp; sample < time; sample += ramp) {
+          points.push([sample, this.balance(from, sample)]);
+        }
+        if (index < history.length - 1) points.push([time, this.balance(from, time)]);
+        points.push([time, balance]);
+        from = { ...from, measuredAt: time, balance, penalties };
+      }
+      return points;
+    },
     compareResults(a, b) {
       return hyperDemon.finishRank(b) - hyperDemon.finishRank(a) || b.score - a.score;
     }
   };
 
-  const api = { rgbToOklab, colourDistance, shinyPoints, questionScore, scoreDiff, validOnlineGuess, scoreOnlineGuess, hyperDemon };
+  const choiceModes = new Set(["shadow", "shiny", "pixel", "number", "description", "stats", "best", "height", "weight"]);
+
+  function scoreChoiceGuess(mode, answer, guess) {
+    const correct = mode === "shiny" ? guess.toLowerCase() === answer.colour.toLowerCase()
+      : answer.target ? guess === answer.target.value
+      : mode === "number" ? guess.speciesId === answer.speciesId
+      : guess.id === answer.id;
+    return { points: correct ? 100 : 0, lose: !correct };
+  }
+
+  function numberChoices(answer, count, random = Math.random) {
+    const step = Math.ceil(.15 * answer);
+    const offsets = Array.from({ length: count }, (_, offset) => offset).filter(offset => answer - offset * step > 0);
+    const offset = offsets[Math.floor(random() * offsets.length)];
+    return Array.from({ length: count }, (_, i) => Number((answer + (i - offset) * step).toPrecision(12)));
+  }
+
+  const api = { rgbToOklab, colourDistance, shinyPoints, questionScore, scoreDiff, validOnlineGuess, scoreOnlineGuess, scoreChoiceGuess, hyperDemon, choiceModes, numberChoices };
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.PokedexScoring = api;
 })(globalThis);

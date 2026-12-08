@@ -34,7 +34,7 @@
     ["laugh", ["Laughing", "emote_king_laugh.webp"]], ["angry", ["Angry", "emote_king_angry.webp"]]
   ]);
   let lastEmote = -Infinity;
-  const answerFields = ["classicAnswer", "shinyAnswer", "questionAnswer", "nameAnswer", "submitAnswer", "skipRound"];
+  const answerFields = ["classicAnswer", "shinyAnswer", "questionAnswer", "nameAnswer", "multipleChoiceAnswer", "submitAnswer", "skipRound"];
   let hudDisplayTimer;
   let lightningFrame;
   const isHost = () => Boolean(room && room.host === room.me);
@@ -484,8 +484,9 @@
         return;
       }
       if (room.phase === "setup" && changed) {
-        showMarathonSetup(room.matchMode, true, room.settings?.marathonWeights, room.players.filter(player => !player.departed).length,
-          room.matchMode === "marathon" ? room.settings?.modifiers : undefined, room.settings?.spamMinutes);
+        const players = room.players.filter(player => !player.departed);
+        showMarathonSetup(room.matchMode, true, room.settings?.marathonWeights, players.length,
+          room.matchMode === "marathon" ? room.settings?.modifiers : undefined, room.settings?.spamMinutes, room.settings?.choices, players);
         if (room.settings) {
           $("startingLives").value = room.settings.lives;
           $("roundLimit").value = room.settings.rounds;
@@ -493,7 +494,9 @@
         }
         screen("setupScreen");
       } else if (room.phase === "setup" && room.matchMode === "marathon") {
-        updateMarathonOdds(room.players.filter(player => !player.departed).length);
+        const players = room.players.filter(player => !player.departed);
+        renderChoicePlayers(players);
+        updateMarathonOdds(players.length);
       }
       if (room.phase === "modes") {
         $("doodleMode").classList.remove("hide");
@@ -771,7 +774,7 @@
   }
 
   function acceptConnection(connection) {
-    if (!authority || connection.label !== "pokedex-room-v14") {
+    if (!authority || connection.label !== "pokedex-room-v15") {
       connection.close();
       return;
     }
@@ -862,7 +865,7 @@
         if (error.type === "peer-unavailable") fail("Room not found. Check the code and try again.");
         else fail("Could not connect to the room. Try again.");
       });
-    const connection = peer.connect(Peer.roomId(code), { label: "pokedex-room-v14", reliable: true });
+    const connection = peer.connect(Peer.roomId(code), { label: "pokedex-room-v15", reliable: true });
       if (!connection) throw new Error("Could not start the connection. Try again.");
       return Peer.transport(connection, handlers);
     }, () => {
@@ -1110,7 +1113,7 @@
     }
     const roster = BASE_FORM_GUESS_MODES.has(kind)
       ? pokedex.filter(p => p.isDefault ?? p.id === p.speciesId) : pokedex;
-    const session = { kind, current: kind === "shiny" ? null : await prepareRoundPokemon(rand(roster), kind) };
+    const session = { kind, current: kind === "shiny" ? null : await prepareQuizPokemon(roster, kind, state.settings.choices) };
     if (kind === "specific") session.stat = rand(state.settings.stats);
     let p = session.current;
     const clue = {};
@@ -1122,6 +1125,9 @@
         p = rand(roster);
         const shiny = await loadShinyArtwork(p);
         if (!shiny) continue;
+        if (state.settings.choices && !await secondaryShinyColour(shiny)) continue;
+        session.current = p;
+        session.shinyRound = shiny;
         Object.assign(clue, { title: p.display, image: shiny.regular, colour: shiny.regularColour, marker: shiny.marker });
         Object.assign(answer, { shiny: shiny.shiny, colour: shiny.shinyColour, marker: shiny.shinyMarker });
         break;
@@ -1160,7 +1166,8 @@
         types: p.types.slice(0, 1), secondType: p.types.length > 1 });
     }
     Object.assign(answer, { id: p.id, speciesId: p.speciesId, sprite: p.sprite });
-    return { clue, answer, questions };
+    const answerChoices = state.settings.choices ? await buildAnswerChoices(session, state.settings.choices.count, roster) : undefined;
+    return { clue, answer, questions, answerChoices };
   }
 
   async function prepareClue() {
@@ -1339,13 +1346,13 @@
       active: isQuestion ? room.players.findIndex(p => p.id === room.questions.active) : active,
       awaitingNext: isQuestion ? room.phase !== "guessing" : !canAnswer,
       onlineCanAnswer: canAnswer,
+      answerChoices: room.answerChoices,
       questionFinal,
       onlineTarget: { label: escapeHtml(String(room.clue.label || "")) },
       roundResults: room.answered.map(id => ({ playerIndex: room.players.findIndex(p => p.id === id) }))
     };
     $("roundTitle").textContent = `Round ${room.number}${room.settings.rounds ? ` of ${room.settings.rounds}` : ""}`;
-    $("roundMeta").textContent = room.mode === "shiny" ? "What colour is the marked pixel in the shiny form?"
-      : game.flow === "classic" ? "Guess the value for this Pokémon." : "Identify the Pokémon from the clue.";
+    $("roundMeta").textContent = roundPromptText(room.mode, game.flow);
     renderHud();
     if (reset || changed || room.mode === "question") showPrompt();
     if (reset) {
@@ -1413,6 +1420,7 @@
     const winners = players.filter(player => hyperDemon.compareResults(player, players[0]) === 0);
     $("gameOverTitle").textContent = "Group recap";
     renderRecap(winners);
+    renderSurvivalGraph(room.players);
     $("finalScores").innerHTML = players.map(player =>
       `<div class="answer-row"><div class="result-line"><strong>${avatarMarkup(player)}${escapeHtml(player.name)}${winners.includes(player) ? " · Winner" : ""}</strong>
         <span class="result-points">${player.score} pts</span></div>${player.hyper ? `<p class="result-message">${survivalSummary(player)}</p>` : ""}</div>`).join("");
@@ -1449,7 +1457,11 @@
       return;
     }
     let guess;
-    if (room.mode === "shiny") {
+    if (game.answerChoices) {
+      guess = selectedAnswerChoice();
+      if (guess === undefined) return badInput("Select an answer first.");
+      if (typeof guess === "object") guess = { id: guess.id, speciesId: guess.speciesId };
+    } else if (room.mode === "shiny") {
       guess = readShinyGuess();
       if (!guess) return invalidShinyGuess();
     } else if (room.mode === "all") {
@@ -1531,9 +1543,15 @@
     setup: () => {
       const weights = room?.matchMode === "marathon" ? readMarathonWeights() : undefined;
       if (room?.matchMode === "marathon" && !weights) return;
+      const choices = readChoiceSettings();
+      if (choices && !choices.players.length) {
+        $("choicePlayerError").classList.remove("hide");
+        $("choicePlayers").querySelector("input")?.focus();
+        return;
+      }
       return action("setup", { lives: $("startingLives").valueAsNumber, rounds: $("roundLimit").disabled ? 0 : $("roundLimit").valueAsNumber,
         turnSeconds: $("turnSeconds").valueAsNumber, marathonWeights: weights, modifiers: readMarathonModifiers(),
-        spamMinutes: $("spamMinutes").disabled ? undefined : $("spamMinutes").valueAsNumber });
+        spamMinutes: $("spamMinutes").disabled ? undefined : $("spamMinutes").valueAsNumber, choices });
     },
     mode: (mode, stats) => action("mode", { mode, stats }),
     backToLobby: () => isHost() && window.confirm("Go back to the online lobby?") && action("lobby"),
