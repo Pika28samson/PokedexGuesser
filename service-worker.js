@@ -1,4 +1,4 @@
-const SHELL_CACHE = "pokedex-guesser-shell-v92";
+const SHELL_CACHE = "pokedex-guesser-shell-v94";
 const OFFLINE_CACHE = "pokedex-guesser-offline-v1";
 const appUrl = self.registration.scope;
 const shellUrls = [

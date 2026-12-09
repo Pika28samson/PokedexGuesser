@@ -165,12 +165,14 @@
     header h1 { grid-column: 1; overflow-wrap: anywhere; }
     .header-actions { grid-column: 2; }
     .header-tools { grid-column: 3; display: flex; align-items: center; gap: 6px; }
-    .app:has(> #menuScreen.active) > header h1 {
-      grid-area: 1 / 1 / 2 / -1;
-      padding-inline: 102px;
-      text-align: center;
+    @media (min-width: 821px) and (pointer: fine) {
+      .app:has(> #menuScreen.active) > header h1 {
+        grid-area: 1 / 1 / 2 / -1;
+        padding-inline: 102px;
+        text-align: center;
+      }
+      .app:has(> #menuScreen.active) > header .header-tools { grid-area: 1 / 1 / 2 / -1; justify-self: end; }
     }
-    .app:has(> #menuScreen.active) > header .header-tools { grid-area: 1 / 1 / 2 / -1; justify-self: end; }
     #themeToggle, #rainToggle {
       width: 44px;
       height: 44px;
@@ -298,6 +300,8 @@
     #marathonModifiers p + label, #spamMinutesField { margin-top: 12px; }
     #individualModifiers:not(.hide) + label { margin-top: 12px; }
     #spamMinutesField { max-width: 180px; }
+    .setup-fields input:disabled { background: var(--inset); color: var(--muted); cursor: not-allowed; }
+    .setup-fields .field:has(> input:disabled) label { opacity: .7; }
     #counterattackField { margin-top: 12px; }
     #counterNotice { margin: 0 0 12px; }
     .counter-state { display: block; margin-top: 4px; color: var(--muted); }
@@ -1207,7 +1211,6 @@
         gap: 10px;
       }
 
-      .app:has(> #menuScreen.active) > header h1 { grid-row: 2; padding-inline: 0; }
       #menuScreen .menu-actions { gap: 8px; }
       .menu-actions .menu-play { min-height: 56px; }
       #modesScreen .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -1531,10 +1534,6 @@
     #gameScreen .shiny-clue h2 { margin: 6px 0 0; }
     #gameScreen:not([data-round-kind="shiny"]) #shinyDetails, #shinyDetails:empty { display: none; }
     #shinyDetails { margin: 0; font-size: .85rem; }
-    @media (max-width: 480px) {
-      #gameScreen .shiny-clue { display: flex; justify-content: center; align-items: center; gap: 10px; }
-      #gameScreen .prompt .shiny-clue .sprite-stage { flex: none; margin-inline: 0; }
-    }
     @media (max-width: 480px) and (max-height: 700px) and (orientation: portrait) {
       #gameScreen .colour-picker { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
       #gameScreen .colour-plane { grid-column: 1 / -1; height: max(58px, 12svh); }
@@ -4227,10 +4226,7 @@
       $("choiceCount").disabled = !choices;
       $("choicePlayerSettings").classList.toggle("hide", !online || !choices);
       $("choicePlayerError").classList.add("hide");
-      for (const id of ["startingLives", "roundLimit"]) {
-        $(`${id}Field`).classList.toggle("hide", individual);
-        $(id).disabled = individual;
-      }
+      for (const id of ["startingLives", "roundLimit"]) $(id).disabled = individual;
       $("spamMinutesField").classList.toggle("hide", !spam);
       $("spamMinutes").disabled = !spam;
       $("turnTimeField").classList.toggle("hide", hideTurnTime);
