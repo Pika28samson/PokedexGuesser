@@ -417,13 +417,13 @@
         }
         updateGuessCount();
         $("turnStatus").textContent = state.phase === "final-guess" ? (permissions().guess ? "Final chance to guess" : waiting || "Final guesses are locked")
-          : gartic ? draw ? "Your turn to draw" : "Guess while the drawing updates" : ready ? waiting || "Drawing submitted" : `${state.doodle.ready.length} ready`;
+          : gartic ? draw ? "Draw the Pokémon" : "Guess while the drawing updates" : ready ? waiting || "Drawing submitted" : `${state.doodle.ready.length} ready`;
       } else if (state.phase === "ranking") {
         updateRanking();
         $("turnStatus").textContent = state.doodle.voted.includes(state.me) || !state.doodle.waitingFor.includes(state.me)
           ? waiting || "Voting complete" : `${state.doodle.voted.length} rankings submitted`;
       } else {
-        $("turnStatus").textContent = { reveal: "Round complete", picking: "Choosing a Pokémon", countdown: "Preview starts in", preview: "Drawing starts in" }[state.phase];
+        $("turnStatus").textContent = { picking: "Choosing a Pokémon", countdown: "Preview starts in", preview: "Drawing starts in" }[state.phase] || "";
       }
       if (state.doodle.skipped && state.phase !== "reveal") $("turnStatus").textContent = "Round skipped";
     }

@@ -475,7 +475,6 @@
     if (state.phase === "closed") return disconnect(isHost() ? "You closed the room." : "The host closed the room.");
     const joining = !room;
     const changed = shownPhase !== state.phase;
-    const newSequence = room?.sequence !== state.sequence;
     const newRace = state.race && state.race.id !== room?.race?.id;
     room = state;
     shownPhase = state.phase;
@@ -489,12 +488,9 @@
       hudDisplayTimer = undefined;
     }
     if (!state.race) updateCounterHud();
-    if (newSequence) {
-      doodle.reset();
-      for (const id of ["quizLayout", "doodlePanel", "feedback", "nextRound"]) $(id).classList.add("hide");
-      $("prompt").textContent = "";
-      $("feedback").textContent = "";
-    }
+    const loadingClue = state.phase === "preparing";
+    $("nextRound").disabled = loadingClue;
+    $("doodlePanel").inert = loadingClue;
     const spam = state.race && state.settings?.modifiers?.includes("spam");
     $("roundTimer").setAttribute("aria-label", spam ? "Spam Mode time remaining" : "Time remaining");
     updateClock(spam ? state.race.matchSecondsLeft : state.doodle?.secondsLeft ?? state.secondsLeft);
@@ -503,15 +499,18 @@
       $("roundTimer").classList.remove("hide");
     }
     const phase = {
-      preparing: ["Preparing", "draw"], picking: ["Choose Pokémon", "draw"], countdown: ["Get ready", "draw"],
+      picking: ["Choose Pokémon", "draw"], countdown: ["Get ready", "draw"],
       preview: ["Preview", "draw"], drawing: [room.doodle?.drawer && room.doodle.drawer !== room.me ? "Guess" : "Draw", "draw"],
       guessing: ["Guess", "guess"], "final-guess": ["Final guess", "guess"], ranking: ["Vote", "reveal"], reveal: ["Reveal", "reveal"]
     }[room.phase];
-    showRoundMode(phase ? room.mode : null);
-    $("onlinePhase").classList.toggle("hide", !phase);
-    if (phase) {
-      $("onlinePhase").textContent = room.matchMode === "marathon" ? `${spam ? "Spam Mode" : "Marathon"} · ${phase[0]}` : phase[0];
-      $("onlinePhase").dataset.tone = phase[1];
+    if (!loadingClue) {
+      showRoundMode(phase ? room.mode : null);
+      $("onlinePhase").classList.toggle("hide", !phase);
+      if (phase) {
+        $("roundTitle").textContent = `Round ${room.number}`;
+        $("onlinePhase").textContent = phase[0];
+        $("onlinePhase").dataset.tone = phase[1];
+      }
     }
     if (newRace || (!room.race && changed && room.phase === "preparing" && room.number === 1)) recap.clear();
     if (room.phase === "reveal" && !room.race?.spectating && !recap.has(room.sequence)) rememberRound();
@@ -597,11 +596,6 @@
           game = { players: room.players, active: -1, awaitingNext: true, roundResults: [], hyperClockOffset: Date.now() - room.serverNow };
           renderHud();
         }
-        if (changed || newSequence) {
-          $("roundTitle").textContent = `Round ${room.number}${room.settings.rounds ? ` of ${room.settings.rounds}` : ""}`;
-          $("turnStatus").textContent = "Preparing round";
-          status("Preparing the next clue…");
-        }
         prepareClue();
       }
       return;
@@ -611,7 +605,6 @@
       $("quizLayout").classList.add("hide");
       $("doodlePanel").classList.remove("hide");
       if (currentScreen() !== "gameScreen") screen("gameScreen");
-      $("roundTitle").textContent = `Round ${room.number}${room.settings.rounds ? ` of ${room.settings.rounds}` : ""}`;
       const active = room.doodle.drawer || room.me;
       game = {
         players: room.players.map(player => ({ ...player, lives: room.mode === "gartic" && !player.hyper ? Infinity : player.lives ?? Infinity })),
@@ -1323,15 +1316,21 @@
       if (optionsChanged) select.replaceChildren(...survivors.map(candidate => new Option(candidate.name, candidate.id)));
       select.value = viewing;
     }
-    $("doodlePanel").classList.add("hide");
-    $("quizLayout").classList.toggle("hide", room.phase === "preparing");
     if (room.phase === "preparing") {
-      if (currentScreen() !== "gameScreen") screen("gameScreen");
+      if (currentScreen() !== "gameScreen") {
+        $("doodlePanel").classList.add("hide");
+        $("quizLayout").classList.add("hide");
+        $("onlinePhase").classList.add("hide");
+        $("roundTitle").textContent = `Round ${room.number}`;
+        $("turnStatus").textContent = "";
+        showRoundMode(null);
+        screen("gameScreen");
+      }
       game = { players: room.players, active: -1, awaitingNext: true, roundResults: [], hyperClockOffset: Date.now() - room.serverNow };
-      $("roundTitle").textContent = `Round ${room.number}`;
-      $("turnStatus").textContent = "Preparing question";
       renderHud();
     } else {
+      $("doodlePanel").classList.add("hide");
+      $("quizLayout").classList.remove("hide");
       if (changed) status();
       showRound(changed);
     }
@@ -1361,7 +1360,9 @@
         <p>${history.length} clues used</p><ul>${history.map(hint => `<li>${escapeHtml(hint)}</li>`).join("")}</ul></div>`;
       return;
     }
-    if (mode === "number") {
+    if (mode === "shiny") {
+      $("prompt").innerHTML = shinyClue(safeImage(clue.image), String(clue.title || ""), clue.marker, safeColour(clue.colour));
+    } else if (mode === "number") {
       $("prompt").innerHTML = `<div class="big-number">#${String(Number(clue.number)).padStart(4, "0")}</div>`;
     } else if (mode === "description") {
       const text = document.createElement("div");
@@ -1378,11 +1379,10 @@
       const title = escapeHtml(name);
       const stage = mode === "shadow" ? " shadow" : mode === "pixel" ? " pixel" : "";
       const types = Array.isArray(clue.types) ? clue.types.filter(type => Object.hasOwn(TYPE_COLORS, type)) : [];
-      $("prompt").innerHTML = `<div class="${mode === "shiny" ? "shiny-clue" : ""}"><div class="sprite-stage${stage}">
-        ${markedSprite(safeImage(clue.image), name || "Pokémon clue", mode === "shiny" ? clue.marker : null)}</div>
+      $("prompt").innerHTML = `<div><div class="sprite-stage${stage}">
+        ${markedSprite(safeImage(clue.image), name || "Pokémon clue", null)}</div>
         ${title ? `<h2>${title}</h2>` : ""}
-        ${mode === "shiny" ? `<p>Marked pixel in the regular form ${colourSwatch(safeColour(clue.colour))}</p>`
-          : types.length ? `<div class="pillbar">${typePills(types)}</div>` : ""}</div>`;
+        ${types.length ? `<div class="pillbar">${typePills(types)}</div>` : ""}</div>`;
     }
   }
 
@@ -1417,7 +1417,8 @@
       $("pokemonSearch").placeholder = room.mode === "number" ? "Search by Pokémon name" : "Search by Pokémon name or Pokédex number";
       $("suggestions").classList.remove("active");
       $("questionAction").value = "question";
-      screen("gameScreen");
+      if (currentScreen() !== "gameScreen") screen("gameScreen");
+      else resetCompactGameScroll();
     }
     const active = room.players.findIndex(player => player.id === room.me);
     const player = room.players[active];
@@ -1445,7 +1446,6 @@
       onlineTarget: { label: escapeHtml(targetLabel) },
       roundResults: room.answered.map(id => ({ playerIndex: room.players.findIndex(p => p.id === id) }))
     };
-    $("roundTitle").textContent = `Round ${room.number}${room.settings.rounds ? ` of ${room.settings.rounds}` : ""}`;
     const stat = room.mode === "best" ? targetLabel.replace(BEST_STAT_LABEL_PREFIX, "") : targetLabel;
     $("roundMeta").textContent = roundPromptText(room.mode, stat);
     renderHud();
@@ -1453,6 +1453,7 @@
     if (reset) {
       for (const id of answerFields) $(id).classList.add("hide");
       $("submitAnswer").textContent = "Submit guess";
+      $("submitAnswer").classList.toggle("hide", !canAnswer);
       if (canAnswer && room.mode !== "question") renderAnswerControls();
     }
     if (!canAnswer) {
@@ -1467,12 +1468,12 @@
     $("nextRound").classList.toggle("hide", room.phase !== "reveal" || !canAdvance);
     if (room.phase === "reveal") {
       $("nextRound").textContent = room.last ? "View results" : "Next question";
-      $("turnStatus").textContent = canAdvance ? "Round complete" : "Round complete. Waiting for the host.";
+      $("turnStatus").textContent = canAdvance ? "" : "Waiting for the host.";
       reveal();
     } else {
       $("feedback").classList.add("hide");
       const current = room.players.find(p => p.id === room.questions?.active);
-      $("turnStatus").textContent = canAnswer ? isQuestion ? (questionFinal ? "Your final guess" : "Your turn") : "Submit your own guess"
+      $("turnStatus").textContent = canAnswer ? (isQuestion ? (questionFinal ? "Your final guess" : "") : "Submit your own guess")
         : isQuestion ? waitingText(room.players, current ? [current.id] : []) || "Waiting for the next turn"
           : waitingText(room.players, room.waitingFor) || (player.lives === 0 ? "Watching the round" : "Guess locked");
     }
@@ -1670,7 +1671,7 @@
     backToModes: async destination => {
       if (isHost() && await action("modes") && room?.phase === "modes") screen(destination);
     },
-    next: () => (room?.race ? !room.race.spectating : isHost()) && action("next", { sequence: room.sequence }),
+    next: () => room?.phase === "reveal" && (room.race ? !room.race.spectating : isHost()) && action("next", { sequence: room.sequence }),
     leaveResults: destination => isHost() && action(destination === "replay" ? "again" : "modes")
   };
 

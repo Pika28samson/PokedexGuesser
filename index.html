@@ -650,8 +650,28 @@
     }
     .statbox[data-counter-status="paralyzed"] .counter-card-lightning { display: block; }
     .turn-status { font-weight: 800; color: var(--active-ink); margin: 0; overflow-wrap: anywhere; }
-    .round-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 6px 14px; flex-wrap: wrap; margin-bottom: 10px; }
-    .round-heading h2 { margin: 0; }
+    .round-heading {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+      align-items: center;
+      gap: 6px 8px;
+      margin-bottom: 10px;
+    }
+    .round-heading h2 { grid-area: 1 / 2; margin: 0; text-align: center; font-variant-numeric: tabular-nums; }
+    .round-heading:has(#onlinePhase:not(.hide), #roundTimer:not(.hide)) {
+      grid-template-rows: minmax(calc(var(--round-timer-size) * 1.1 + 2 * var(--round-timer-padding)), auto);
+    }
+    .round-details {
+      grid-column: 1 / -1;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 4px 10px;
+    }
+    .round-details:not(:has(#onlinePhase:not(.hide), .turn-status:not(:empty))),
+    .round-details .turn-status:empty { display: none; }
+    #gameScreen:has(#hud .statbox + .statbox) .round-details:has(#onlinePhase.hide) { display: flex; min-height: 1.55em; }
 
     .colour-sample {
       display: inline-flex;
@@ -722,12 +742,20 @@
     }
     .colour-value { display: flex; align-items: center; gap: .5rem; }
     .colour-value input { width: 8ch; box-sizing: content-box; font-family: monospace; }
+    #gameScreen {
+      --round-timer-size: clamp(1.65rem, 5vw, 2.35rem);
+      --round-timer-padding: 4px;
+    }
     #roundTimer {
-      padding: 4px 12px;
+      grid-area: 1 / 3;
+      justify-self: end;
+      width: min(100%, 11rem);
+      text-align: center;
+      padding: var(--round-timer-padding) 12px;
       border-radius: 8px;
       background: var(--active-bg);
       color: var(--active-ink);
-      font-size: clamp(1.65rem, 5vw, 2.35rem);
+      font-size: var(--round-timer-size);
       line-height: 1.1;
       white-space: nowrap;
       font-variant-numeric: tabular-nums;
@@ -793,12 +821,6 @@
       .emote-pop { width: 64px; }
       .emote-pop img { width: 48px; }
     }
-    @media (max-width: 760px) {
-      .game-layout:has(#shinyAnswer:not(.hide)) { gap: 8px; }
-      .game-layout:has(#shinyAnswer:not(.hide)) .prompt { padding: 8px; min-height: 0; }
-      .game-layout:has(#shinyAnswer:not(.hide)) .sprite-stage { min-height: 0; width: clamp(110px, 26vh, 205px); }
-    }
-
     .elimination-notice {
       position: fixed;
       top: 16px;
@@ -1326,7 +1348,8 @@
       #gameScreen .round-heading h2 { font-size: 1.05rem; }
       #gameScreen .turn-status, #gameScreen .phase-label { font-size: .78rem; }
       #gameScreen .phase-label { padding: 3px 6px; }
-      #gameScreen #roundTimer { font-size: 1.35rem; padding: 3px 7px; }
+      #gameScreen { --round-timer-size: 1.35rem; --round-timer-padding: 3px; }
+      #gameScreen #roundTimer { width: min(100%, 8ch); padding-inline: 4px; }
       #gameScreen #counterNotice { padding: 5px 8px; margin-bottom: 6px; font-size: .8rem; }
       #gameScreen .hud {
         display: flex;
@@ -1419,18 +1442,23 @@
     }
 
     @media (max-width: 820px) and (max-height: 660px) {
-      #gameScreen .game-layout:has(#shinyAnswer:not(.hide), .allStat) {
+      #gameScreen[data-round-kind="all"] .game-layout {
         display: grid;
         grid-template-columns: minmax(86px, 2fr) minmax(0, 3fr);
       }
-      #gameScreen .game-layout:has(.allStat) .prompt { max-height: 42svh; }
-      #gameScreen .game-layout:has(#shinyAnswer:not(.hide), .allStat) .sprite-stage { max-width: 100%; }
-      #gameScreen .game-layout:has(#shinyAnswer:not(.hide), .allStat) .turn-actions { flex-wrap: wrap; }
-      #gameScreen .game-layout:has(#shinyAnswer:not(.hide), .allStat) .turn-actions button { flex: 1 1 72px; }
+      #gameScreen[data-round-kind="all"] .prompt { max-height: 42svh; }
+      #gameScreen:is([data-round-kind="shiny"], [data-round-kind="all"]) .turn-actions { flex-wrap: wrap; }
+      #gameScreen:is([data-round-kind="shiny"], [data-round-kind="all"]) .turn-actions button { flex: 1 1 72px; }
       #gameScreen #classicAnswer .row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       #gameScreen .doodle-panel > .doodle-canvas { width: min(100%, 43svh, 640px); }
       #gameScreen .doodle-gallery .doodle-canvas { width: min(100%, 21svh); }
       #gameScreen .doodle-panel:has(#submitRanks) > .doodle-gallery { order: 1; }
+    }
+    @media (min-width: 481px) and (max-width: 820px) and (max-height: 660px) {
+      #gameScreen[data-round-kind="shiny"] .game-layout {
+        display: grid;
+        grid-template-columns: minmax(86px, 2fr) minmax(0, 3fr);
+      }
     }
 
     @media (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) {
@@ -1452,14 +1480,20 @@
       #gameScreen .doodle-panel:has(#submitRanks) > .doodle-toolbar, #gameScreen #doodleNext { order: -1; }
     }
     .round-mode {
+      grid-area: 1 / 1;
+      justify-self: start;
       display: inline-flex;
       align-items: center;
       gap: 6px;
+      min-width: 0;
+      text-align: start;
+      overflow-wrap: anywhere;
       color: var(--ink);
       font-size: .82rem;
       font-weight: 750;
     }
     .round-mode .mode-icon {
+      flex: none;
       width: 1.65rem;
       height: 1.65rem;
       border-radius: 6px;
@@ -1467,7 +1501,11 @@
       background: color-mix(in srgb, var(--round-accent) 13%, var(--panel));
       color: var(--round-accent);
     }
-    #gameScreen { --round-accent: var(--blue); }
+    #gameScreen {
+      --round-accent: var(--blue);
+      --round-art-size: clamp(62px, 16vw, 96px);
+      --shiny-clue-size: var(--round-art-size);
+    }
     #gameScreen[data-round-family="shadow"] { --round-accent: var(--icon-silhouette); }
     #gameScreen[data-round-family="battle"] { --round-accent: var(--icon-battle); }
     #gameScreen[data-round-family="shiny"] { --round-accent: var(--icon-shiny); }
@@ -1481,6 +1519,20 @@
       background: radial-gradient(ellipse at 50% 0%, color-mix(in srgb, var(--round-accent) 12%, var(--panel)), var(--panel) 72%);
     }
     #gameScreen .prompt :is(.sprite-stage, .bars) { margin-inline: auto; }
+    #gameScreen .prompt:has(.shiny-clue) { min-height: 0; }
+    #gameScreen .shiny-clue {
+      display: grid;
+      grid-template-columns: minmax(0, var(--shiny-clue-size)) minmax(0, auto);
+      align-items: center;
+      justify-content: center;
+      gap: 8px 12px;
+    }
+    #gameScreen .prompt .shiny-clue .sprite-stage { width: 100%; }
+    #gameScreen .shiny-clue h2 { margin: 0; font-size: clamp(1rem, 3vw, 1.3rem); }
+    #gameScreen .shiny-clue p { margin: 4px 0 0; }
+    @media (min-width: 821px) and (min-height: 501px) {
+      #gameScreen { --shiny-clue-size: min(28vw, 44svh, 320px); }
+    }
     #gameScreen .prompt .description { max-width: 45ch; line-height: 1.45; }
     #gameScreen .prompt :is(.big-number, .description) { text-wrap: balance; }
     #gameScreen .doodle-canvas { margin-inline: auto; }
@@ -1488,7 +1540,7 @@
     #gameScreen .doodle-panel:has(#drawingCaption) :is(.result-list, .reveal-controls) { width: min(100%, 640px); }
     #gameScreen .doodle-panel:has(#drawingCaption) > h3 { text-align: center; }
     #gameScreen .answer-reveal {
-      grid-template-columns: clamp(62px, 16vw, 96px) minmax(0, 1fr);
+      grid-template-columns: var(--round-art-size) minmax(0, 1fr);
       padding: 8px;
       border: 1px solid var(--line);
       border-radius: 10px;
@@ -1500,11 +1552,6 @@
     #gameScreen .game-layout:has(#feedback:not(.hide) .round-result) .prompt {
       background: var(--panel);
       border-color: var(--line);
-    }
-    @media (min-width: 761px) {
-      #gameScreen .game-layout:has(#feedback:not(.hide) .round-result) {
-        grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr);
-      }
     }
   </style>
   <script>
@@ -1932,11 +1979,13 @@
       <div id="eliminationNotice" class="elimination-notice hide" aria-hidden="true"></div>
       <div id="eliminationStatus" class="visually-hidden" role="status"></div>
       <div class="round-heading">
-        <span class="phase-label hide" id="onlinePhase"></span>
-        <h2 id="roundTitle">Round</h2>
         <span class="round-mode hide" id="roundMode"><span class="mode-icon" aria-hidden="true"></span><span></span></span>
-        <p class="turn-status" id="turnStatus" role="status"></p>
+        <h2 id="roundTitle">Round</h2>
         <strong class="hide" id="roundTimer" aria-label="Time remaining"></strong>
+        <div class="round-details">
+          <span class="phase-label hide" id="onlinePhase"></span>
+          <p class="turn-status" id="turnStatus" role="status"></p>
+        </div>
       </div>
       <p class="card hide" id="counterNotice" role="status"></p>
       <div class="hud" id="hud"></div>
@@ -4317,6 +4366,10 @@
         ? "Search by Pokémon name"
         : "Search by Pokémon name or Pokédex number";
       screen("gameScreen");
+      $("quizLayout").classList.add("hide");
+      $("turnStatus").textContent = "";
+      $("roundTitle").textContent = "Round 1";
+      showRoundMode(null);
       clearInterval(localSurvivalTimer);
       if (survival) localSurvivalTimer = setInterval(tickLocalSurvival, 150);
       newRound();
@@ -4332,35 +4385,16 @@
         game.kind = window.PokedexRooms.pickMarathonMode(game.marathonWeights, 2);
         game.flow = NUMERIC_MODES.has(game.kind) ? "classic" : "guess";
         game.roster = BASE_FORM_GUESS_MODES.has(game.kind) ? pokedex.filter(p => p.isDefault ?? p.id === p.speciesId) : pokedex;
-        $("onlinePhase").textContent = "Marathon";
-        $("onlinePhase").classList.remove("hide");
-        $("pokemonSearch").placeholder = game.kind === "number" ? "Search by Pokémon name" : "Search by Pokémon name or Pokédex number";
       }
-      showRoundMode(game.kind);
       session.current = session.shinyRound = session.section = session.pixelImage = session.question = null;
       session.stat = game.kind === "specific" ? rand(selectedStats) : null;
       game.awaitingNext = true;
       game.roundResults = [];
       game.roundRevealed = false;
       game.active = game.kind === "question" ? randomAlivePlayer() : firstAlivePlayer();
-      $("submitAnswer").disabled = true;
-      $("submitAnswer").classList.add("hide");
-      $("skipRound").classList.add("hide");
-      $("nextRound").classList.add("hide");
-      $("classicAnswer").classList.add("hide");
-      $("shinyAnswer").classList.add("hide");
-      $("questionAnswer").classList.add("hide");
-      $("nameAnswer").classList.add("hide");
-      $("multipleChoiceAnswer").classList.add("hide");
+      $("nextRound").disabled = true;
       session.answerChoices = undefined;
-      $("suggestions").classList.remove("active");
-      renderHud();
-      $("roundTitle").textContent = roundHeading();
-      $("turnStatus").textContent = "Preparing round";
-      $("roundMeta").textContent = "";
-      $("prompt").textContent = "Preparing clue…";
-      $("feedback").textContent = "";
-      $("feedback").classList.add("hide");
+      if ($("quizLayout").classList.contains("hide")) renderHud();
       try {
         if (session.kind === "shiny") {
           const clue = await chooseShinyRound(session, previousPokemon);
@@ -4378,24 +4412,37 @@
           if (game !== session) return;
           session.current = pokemon;
           if (session.kind === "pixel") session.pixelImage = await makePixelatedImage(pokemon);
+          if (session.flow === "classic") await loadImage(pokemon.sprite).catch(() => {});
         }
         if (session.choiceSettings && game === session) {
           session.answerChoices = await buildAnswerChoices(session, session.choiceSettings.count, session.roster);
         }
       } catch {
-        if (game !== session) return;
+        if (game !== session || !$("gameScreen").classList.contains("active")) return;
         session.retryRound = true;
-        $("prompt").textContent = "Could not load this Pokémon. Try again.";
-        $("turnStatus").textContent = "Ready to retry";
+        if ($("quizLayout").classList.contains("hide")) {
+          $("prompt").textContent = "";
+          $("roundMeta").textContent = "";
+          $("quizLayout").classList.remove("hide");
+        }
+        for (const id of ["classicAnswer", "shinyAnswer", "questionAnswer", "nameAnswer", "multipleChoiceAnswer", "submitAnswer", "skipRound"]) {
+          $(id).classList.add("hide");
+        }
+        $("feedback").textContent = "Could not load this Pokémon. Try again.";
+        $("feedback").classList.remove("hide");
         $("nextRound").textContent = "Retry round";
+        $("nextRound").disabled = false;
         $("nextRound").classList.remove("hide");
         return;
       }
-      if (game !== session) return;
+      if (game !== session || !$("gameScreen").classList.contains("active")) return;
       if (session.kind === "question") {
         session.question = createQuestionState(session.current);
         $("questionAction").value = "question";
       }
+      $("roundTitle").textContent = `Round ${session.round}`;
+      showRoundMode(session.kind);
+      $("pokemonSearch").placeholder = session.kind === "number" ? "Search by Pokémon name" : "Search by Pokémon name or Pokédex number";
       preparePlayerTurn();
     }
 
@@ -4409,16 +4456,18 @@
       $("feedback").textContent = "";
       $("feedback").classList.add("hide");
       $("nextRound").classList.add("hide");
+      $("nextRound").disabled = false;
       $("submitAnswer").disabled = false;
       $("submitAnswer").classList.remove("hide");
       $("skipRound").classList.toggle("hide", !game.spamDuration && !game.players[game.active].hyper);
       $("submitAnswer").textContent = "Submit guess";
-      $("turnStatus").textContent = `${game.players[game.active].name}’s turn`;
+      $("turnStatus").textContent = "";
       $("pokemonSearch").value = "";
       $("suggestions").classList.remove("active");
       renderHud();
       renderPrompt();
       renderAnswerControls();
+      $("quizLayout").classList.remove("hide");
       resetCompactGameScroll();
     }
 
@@ -5116,6 +5165,7 @@
         ? document.querySelector(`#modesScreen [data-category="${category}"]`)
         : directMode && document.querySelector(`#modesScreen [data-mode="${directMode}"]`);
       const badge = $("roundMode");
+      $("gameScreen").dataset.roundKind = kind || "";
       const label = category
         ? MODE_CATEGORIES[category].choices.find(([mode]) => mode === kind)[1]
         : kind === "section" ? "Section" : card?.querySelector("strong").textContent;
@@ -5126,12 +5176,14 @@
       }
       $("gameScreen").dataset.roundFamily = category || directMode;
       badge.firstElementChild.textContent = card.querySelector(".mode-icon").textContent;
-      badge.lastElementChild.textContent = label;
+      badge.lastElementChild.textContent = kind === "number" ? "Dex No." : label;
     }
 
-    function roundHeading() {
-      const round = `Round ${game.round}${Number.isFinite(game.roundLimit) ? ` of ${game.roundLimit}` : ""}`;
-      return game.spamDuration ? `Spam Mode · ${round}` : round;
+    function shinyClue(image, name, marker, colour) {
+      return `<div class="shiny-clue">
+        <div class="sprite-stage">${markedSprite(image, name, marker)}</div>
+        <div><h2>${escapeHtml(name)}</h2><p>Marked pixel in the regular form ${colourSwatch(colour)}</p></div>
+      </div>`;
     }
 
     function roundPromptText(kind, stat) {
@@ -5147,19 +5199,13 @@
 
     function renderPrompt() {
       const p = game.current;
-      $("roundTitle").textContent = roundHeading();
       const turnText = game.players.length > 1 && game.kind !== "question" ? `Player ${game.roundResults.length + 1} of ${activePlayers().length} for this Pokemon. ` : "";
       const stat = game.kind === "best" ? classicTarget().stat : fullStatLabel(game.stat);
       $("roundMeta").textContent = turnText + roundPromptText(game.kind, stat);
       const prompt = $("prompt");
       if (game.kind === "shiny") {
         const { regular, regularColour, marker } = game.shinyRound;
-        prompt.innerHTML = `
-          <div class="shiny-clue">
-            <div class="sprite-stage">${markedSprite(regular, p.display, marker)}</div>
-            <h2 style="margin-top:12px">${p.display}</h2>
-            <p>Marked pixel in the regular form ${colourSwatch(regularColour)}</p>
-          </div>`;
+        prompt.innerHTML = shinyClue(regular, p.display, marker, regularColour);
         return;
       }
       if (game.flow === "classic") {
@@ -5185,8 +5231,7 @@
         entry.textContent = `"${p.description.replace(entryNamePattern, "________")}"`;
         prompt.replaceChildren(entry);
       } else if (game.kind === "question") {
-        $("roundTitle").textContent = `${roundHeading()} · Turn ${game.question.turn}`;
-        $("roundMeta").textContent = game.question.roundOver ? "Round complete."
+        $("roundMeta").textContent = game.question.roundOver ? ""
           : game.question.final ? "Everyone else gets one final guess."
           : game.question.turn >= 10 ? "You must guess now." : "Ask a question or guess the Pokémon.";
         prompt.innerHTML = `
@@ -5352,7 +5397,7 @@
       const next = $("nextRound");
       next.classList.remove("hide");
       next.textContent = nextName ? (nextPlayer === game.active ? "Next turn" : `Pass to ${nextName}`) : completedRoundButton();
-      $("turnStatus").textContent = nextName ? `Up next: ${nextName}` : "Round complete";
+      $("turnStatus").textContent = nextName ? `Up next: ${nextName}` : "";
       renderHud(nextPlayer);
       next.focus({ preventScroll: true });
     }
@@ -5703,7 +5748,7 @@
     function nextTurn() {
       if (window.OnlineGame?.active()) return window.OnlineGame.next();
       if (checkSpamDeadline()) return;
-      if (!game?.awaitingNext || $("nextRound").classList.contains("hide")) return;
+      if (!game?.awaitingNext || $("nextRound").disabled || $("nextRound").classList.contains("hide")) return;
       if (game.retryRound) {
         game.round -= 1;
         return newRound();
@@ -6081,9 +6126,9 @@
   <div class="emote-stream" id="emoteStream" aria-live="polite"></div>
   <script src="./static/invite-qr.js?v=2"></script>
   <script src="./static/online-webrtc.js"></script>
-  <script src="./static/emotes.js?v=8"></script>
+  <script src="./static/emotes.js?v=9"></script>
   <script src="./static/online-room.js?v=37"></script>
-  <script src="./static/online-doodle.js?v=9"></script>
-  <script src="./static/online.js?v=43"></script>
+  <script src="./static/online-doodle.js?v=10"></script>
+  <script src="./static/online.js?v=46"></script>
 </body>
 </html>

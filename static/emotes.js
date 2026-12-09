@@ -110,7 +110,6 @@
     next[selectedSlot] = id;
     if (!persist(collection, next, status)) return false;
     render();
-    $("emoteStatus").textContent = `Slot ${selectedSlot + 1} updated.`;
     return true;
   }
 
@@ -637,7 +636,6 @@
       if (!persist(next, slots, status)) return;
       project = undefined;
       screen("emotesScreen");
-      $("emoteStatus").textContent = "Emote saved. Choose a slot to equip it.";
     } catch {
       status.textContent = "Could not save this emote.";
     }
