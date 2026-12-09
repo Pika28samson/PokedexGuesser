@@ -1,4 +1,4 @@
-const SHELL_CACHE = "pokedex-guesser-shell-v68";
+const SHELL_CACHE = "pokedex-guesser-shell-v70";
 const OFFLINE_CACHE = "pokedex-guesser-offline-v1";
 const appUrl = self.registration.scope;
 const shellUrls = [
@@ -9,7 +9,7 @@ const shellUrls = [
   "./static/online-webrtc.js",
   "./static/online-doodle.js?v=9",
   "./static/invite-qr.js?v=2",
-  "./static/emotes.js?v=5",
+  "./static/emotes.js?v=7",
   "./static/emote_king_thumbs_up_01.webp",
   "./static/emote_king_cry.webp",
   "./static/emote_king_laugh.webp",

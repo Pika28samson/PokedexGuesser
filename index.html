@@ -386,6 +386,7 @@
     #emoteCanvas[data-pan="true"] { cursor: grab; }
     #emoteCanvas[data-pan="true"]:active { cursor: grabbing; }
     .emote-zoom-controls { margin-top: 0; }
+    #emoteEraser[aria-pressed="true"] { border-color: var(--blue); background: var(--active-bg); }
     .emote-tools { display: grid; gap: 10px; }
     .emote-tools p:empty { display: none; }
     #emotePenColour { width: 54px; height: 38px; padding: 4px; }
@@ -743,9 +744,12 @@
     .emote-options { position: absolute; z-index: 20; right: 0; top: calc(100% + 6px); display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); width: min(340px, 100%); gap: 7px; padding: 9px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); box-shadow: var(--shadow); }
     .emote-options button { padding: 3px; min-width: 0; min-height: 54px; background: var(--soft); }
     .emote-options img { display: block; width: 100%; height: auto; }
+    .app:has(#lobbyScreen.active) .emote-options { width: min(420px, 100%); }
     .emote-stream { pointer-events: none; position: fixed; z-index: 19; right: max(8px, env(safe-area-inset-right)); top: 24vh; display: grid; gap: 6px; }
     .emote-pop { display: grid; justify-items: center; width: 86px; padding: 3px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); box-shadow: var(--shadow); }
     .emote-pop img { width: 65px; height: auto; }
+    .app:has(#lobbyScreen.active) ~ .emote-stream .emote-pop { width: min(144px, 31vw); }
+    .app:has(#lobbyScreen.active) ~ .emote-stream .emote-pop img { width: 100%; }
     .emote-pop span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .73rem; }
     @media (prefers-reduced-motion: no-preference) { .emote-pop { animation: emote-appear .2s ease-out; } }
     @keyframes emote-appear { from { opacity: 0; translate: 12px 0; } to { opacity: 1; translate: 0 0; } }
@@ -1593,7 +1597,6 @@
       <div class="topbar">
         <h2>Emote maker</h2>
         <div class="pillbar">
-          <button type="button" class="ghost hide" id="deleteSavedEmote">Delete emote</button>
           <button type="button" class="primary" id="saveEmote">Save emote</button>
           <button type="button" class="ghost" id="closeEmoteEditor">Back</button>
         </div>
@@ -1606,6 +1609,7 @@
             <button type="button" id="emoteZoomReset" aria-label="Reset zoom">100%</button>
             <button type="button" id="emoteZoomIn" aria-label="Zoom in">+</button>
             <button type="button" id="emotePan" aria-pressed="false">Pan</button>
+            <button type="button" id="undoEmote" disabled>Undo</button>
           </div>
           <div id="emoteCanvasViewport">
             <canvas id="emoteCanvas" width="256" height="200" aria-label="Emote drawing canvas"></canvas>
@@ -1613,6 +1617,7 @@
           <div class="row" id="emotePenTools">
             <label class="field">Pen colour<input id="emotePenColour" type="color" value="#232633"></label>
             <label class="field">Pen size<input id="emotePenSize" type="range" min="1" max="36" value="6"></label>
+            <button type="button" id="emoteEraser" aria-pressed="false">Eraser</button>
           </div>
           <div id="emoteImageTools" class="hide">
             <p>Drag the image to move it.</p>
@@ -1655,7 +1660,8 @@
       <form method="dialog">
         <div class="topbar"><h2>Share emote</h2><button type="submit" class="ghost">Close</button></div>
         <label class="field">Share link<textarea id="emoteShareLink" readonly></textarea></label>
-        <button type="button" id="copyEmoteLink">Copy link</button>
+        <button type="button" id="copyEmoteLink" disabled>Copy live link</button>
+        <button type="button" id="copyStandaloneEmote" disabled>Copy standalone link</button>
         <a id="downloadEmote" download>Download image</a>
         <canvas id="emoteShareQr" aria-label="QR code for importing this emote"></canvas>
         <p id="emoteShareStatus" role="status"></p>
@@ -5975,9 +5981,9 @@
   </script>
   <div class="emote-stream" id="emoteStream" aria-live="polite"></div>
   <script src="./static/invite-qr.js?v=2"></script>
-  <script src="./static/emotes.js?v=5"></script>
-  <script src="./static/online-room.js?v=37"></script>
   <script src="./static/online-webrtc.js"></script>
+  <script src="./static/emotes.js?v=7"></script>
+  <script src="./static/online-room.js?v=37"></script>
   <script src="./static/online-doodle.js?v=9"></script>
   <script src="./static/online.js?v=42"></script>
 </body>
