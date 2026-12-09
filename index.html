@@ -448,7 +448,6 @@
     #roomPlayers .room-kick:hover { text-decoration: underline; }
     #roomPlayers .room-kick:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
     .marked-sprite { position: relative; display: inline-block; max-width: 100%; line-height: 0; }
-    .shiny-clue { width: 100%; }
     .marked-sprite img { display: block; }
     .shiny-pixel { position: absolute; width: 12px; height: 12px; border: 1px solid #fff; box-shadow: 0 0 0 1px #121724; transform: translate(-50%, -50%); pointer-events: none; }
     #avatarTools { display: grid; grid-template-columns: auto minmax(72px, 1fr); gap: 6px; align-items: center; width: min(100%, 290px); }
@@ -658,7 +657,7 @@
       margin-bottom: 10px;
     }
     .round-heading h2 { grid-area: 1 / 2; margin: 0; text-align: center; font-variant-numeric: tabular-nums; }
-    .round-heading:has(#onlinePhase:not(.hide), #roundTimer:not(.hide)) {
+    #gameScreen.online-game .round-heading, .round-heading:has(#roundTimer:not(.hide)) {
       grid-template-rows: minmax(calc(var(--round-timer-size) * 1.1 + 2 * var(--round-timer-padding)), auto);
     }
     .round-details {
@@ -775,9 +774,9 @@
     .doodle-guess { display: flex; flex-wrap: wrap; gap: 8px; }
     .doodle-guess .autocomplete { flex: 1 1 180px; }
     .doodle-reference { display: flex; align-items: center; gap: 12px; }
-    .doodle-reference img { width: clamp(80px, 20vw, 140px); aspect-ratio: 1; object-fit: contain; }
+    .doodle-reference img { width: calc(var(--clue-scale, 1) * clamp(80px, 20vw, 140px)); aspect-ratio: 1; object-fit: contain; }
     .doodle-preview { text-align: center; justify-items: center; }
-    .doodle-preview .doodle-reference img { width: min(58vw, 270px); }
+    .doodle-preview .doodle-reference img { width: calc(var(--clue-scale, 1) * min(58vw, 270px)); }
     .room-invite { margin-top: 12px; }
     .room-invite canvas { display: block; width: 180px; height: 180px; max-width: 100%; image-rendering: pixelated; border-radius: 8px; margin-top: 8px; }
     .phase-label { border-radius: 999px; padding: 4px 10px; font-size: .85rem; font-weight: 800; color: var(--active-ink); background: var(--active-bg); }
@@ -790,10 +789,8 @@
     .emote-options img { display: block; width: 100%; height: auto; }
     .app:has(#lobbyScreen.active) .emote-options { width: min(420px, 100%); }
     .emote-stream { pointer-events: none; position: fixed; z-index: 19; right: max(8px, env(safe-area-inset-right)); top: 18vh; display: grid; gap: 6px; }
-    .emote-pop { display: grid; justify-items: center; width: 86px; padding: 3px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); box-shadow: var(--shadow); }
-    .emote-pop img { width: 65px; height: auto; }
-    .app:has(#lobbyScreen.active) ~ .emote-stream .emote-pop { width: min(144px, 31vw); border: 0; background: transparent; box-shadow: none; }
-    .app:has(#lobbyScreen.active) ~ .emote-stream .emote-pop img { width: 100%; }
+    .emote-pop { display: grid; justify-items: center; width: min(126px, 26.5vw); padding: 2px; }
+    .emote-pop img { width: 100%; height: auto; }
     .emote-pop span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .73rem; }
     @media (prefers-reduced-motion: no-preference) {
       .emote-pop { animation: emote-appear .2s ease-out, emote-fade .4s ease-in 2.6s forwards; }
@@ -818,8 +815,6 @@
       .doodle-guess .autocomplete input { width: 100%; }
       .doodle-guess > button { flex: 0 0 auto; max-width: 38%; }
       .room-emotes summary { font-size: .85rem; }
-      .emote-pop { width: 64px; }
-      .emote-pop img { width: 48px; }
     }
     .elimination-notice {
       position: fixed;
@@ -864,9 +859,10 @@
       overflow: hidden;
     }
 
+    #gameScreen { --clue-stage-size: 420px; --featured-clue-size: var(--clue-stage-size); }
     .sprite-stage {
       position: relative;
-      width: min(420px, 100%);
+      width: min(var(--clue-stage-size, 420px), 100%);
       aspect-ratio: 1;
       display: grid;
       place-items: center;
@@ -893,7 +889,7 @@
     .answer-reveal .marked-sprite img { width: 100%; height: auto; }
 
     .sprite-stage.shadow img {
-      filter: brightness(0) drop-shadow(0 12px 18px var(--art-shadow));
+      filter: brightness(0);
     }
 
     :root[data-theme="dark"] .sprite-stage.shadow {
@@ -1161,11 +1157,12 @@
         margin-bottom: 6px;
       }
       #gameScreen .statbox { flex: 0 0 150px; min-width: 0; padding: 4px 7px; }
-      #gameScreen .prompt .sprite-stage { width: min(100%, 35svh, 300px); }
+      #gameScreen { --clue-stage-size: min(35svh, 300px); }
+      #gameScreen .prompt .sprite-stage { width: min(100%, var(--clue-stage-size)); }
       #gameScreen .colour-plane { min-height: 0; height: clamp(62px, 16svh, 115px); }
       #gameScreen .doodle-panel > .doodle-canvas { width: min(100%, 43svh, 640px); }
       #gameScreen .doodle-panel { gap: 8px; }
-      #gameScreen .doodle-reference img { width: min(13svh, 100px); }
+      #gameScreen .doodle-reference img { width: calc(var(--clue-scale, 1) * min(13svh, 100px)); }
     }
 
     @media (max-width: 820px) {
@@ -1383,12 +1380,12 @@
         overflow: auto;
       }
       #gameScreen .prompt:not(:has(.shiny-clue)) { max-height: clamp(90px, 27svh, 230px); }
-      #gameScreen .prompt:has(.shiny-clue) { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
       #gameScreen .prompt > div:not(.sprite-stage) { max-width: 100%; }
-      #gameScreen .sprite-stage { width: min(42vw, 22svh, 205px); min-height: 0; }
-      #gameScreen .prompt:has(h2) .sprite-stage { width: min(35vw, 16svh, 158px); }
-      #gameScreen .shiny-clue .sprite-stage { max-width: 100%; margin-inline: auto; }
-      #gameScreen .shiny-clue .colour-sample { display: flex; flex-wrap: wrap; justify-content: center; margin-top: 4px; }
+      #gameScreen {
+        --clue-stage-size: min(42vw, 22svh, 205px);
+        --featured-clue-size: min(35vw, 16svh, 158px);
+      }
+      #gameScreen .sprite-stage { width: min(100%, var(--clue-stage-size)); min-height: 0; }
       #gameScreen .prompt h2 { margin: 3px 0 !important; font-size: 1rem; }
       #gameScreen .prompt p { margin: 3px 0; font-size: .8rem; }
       #gameScreen .prompt .big-number { font-size: clamp(1.45rem, 8vw, 3.4rem) !important; overflow-wrap: anywhere; }
@@ -1464,8 +1461,11 @@
     @media (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) {
       #gameScreen .game-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
       #gameScreen .prompt:not(:has(.shiny-clue)) { max-height: 53svh; }
-      #gameScreen .sprite-stage { width: min(40vw, 45svh); }
-      #gameScreen .prompt:has(h2) .sprite-stage { width: min(35vw, 29svh); }
+      #gameScreen {
+        --clue-stage-size: min(40vw, 45svh);
+        --featured-clue-size: min(35vw, 29svh);
+      }
+      #gameScreen .sprite-stage { width: min(100%, var(--clue-stage-size)); }
       #gameScreen #classicAnswer .row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
       #gameScreen .colour-picker { grid-template-columns: minmax(64px, 1fr) auto; align-items: center; }
       #gameScreen .colour-plane { grid-column: 1 / -1; }
@@ -1504,7 +1504,6 @@
     #gameScreen {
       --round-accent: var(--blue);
       --round-art-size: clamp(62px, 16vw, 96px);
-      --shiny-clue-size: var(--round-art-size);
     }
     #gameScreen[data-round-family="shadow"] { --round-accent: var(--icon-silhouette); }
     #gameScreen[data-round-family="battle"] { --round-accent: var(--icon-battle); }
@@ -1519,19 +1518,34 @@
       background: radial-gradient(ellipse at 50% 0%, color-mix(in srgb, var(--round-accent) 12%, var(--panel)), var(--panel) 72%);
     }
     #gameScreen .prompt :is(.sprite-stage, .bars) { margin-inline: auto; }
-    #gameScreen .prompt:has(.shiny-clue) { min-height: 0; }
-    #gameScreen .shiny-clue {
-      display: grid;
-      grid-template-columns: minmax(0, var(--shiny-clue-size)) minmax(0, auto);
-      align-items: center;
-      justify-content: center;
-      gap: 8px 12px;
+    #gameScreen .prompt .sprite-stage:not(.section) { width: min(100%, var(--featured-clue-size)); }
+    @media (min-width: 821px) and (pointer: fine) {
+      #gameScreen .prompt .sprite-stage:not(.section) { width: calc(.95 * min(100%, var(--featured-clue-size))); }
+      #gameScreen .prompt .sprite-stage.section { width: calc(.95 * min(100%, var(--clue-stage-size))); }
+      #gameScreen :is(.doodle-preview, .doodle-panel:has(#submitRanks)) { --clue-scale: .95; }
     }
-    #gameScreen .prompt .shiny-clue .sprite-stage { width: 100%; }
-    #gameScreen .shiny-clue h2 { margin: 0; font-size: clamp(1rem, 3vw, 1.3rem); }
-    #gameScreen .shiny-clue p { margin: 4px 0 0; }
-    @media (min-width: 821px) and (min-height: 501px) {
-      #gameScreen { --shiny-clue-size: min(28vw, 44svh, 320px); }
+    #gameScreen .prompt .pillbar { justify-content: center; }
+    #gameScreen .prompt:has(.shiny-clue) { min-height: 0; }
+    #gameScreen .sprite-clue { width: 100%; }
+    #gameScreen .sprite-clue h2 { font-size: clamp(1rem, 3vw, 1.3rem); overflow-wrap: anywhere; }
+    #gameScreen .shiny-clue h2 { margin: 6px 0 0; }
+    #gameScreen:not([data-round-kind="shiny"]) #shinyDetails, #shinyDetails:empty { display: none; }
+    #shinyDetails { margin: 0; font-size: .85rem; }
+    @media (max-width: 480px) {
+      #gameScreen .shiny-clue { display: flex; justify-content: center; align-items: center; gap: 10px; }
+      #gameScreen .prompt .shiny-clue .sprite-stage { flex: none; margin-inline: 0; }
+    }
+    @media (max-width: 480px) and (max-height: 700px) and (orientation: portrait) {
+      #gameScreen .colour-picker { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+      #gameScreen .colour-plane { grid-column: 1 / -1; height: max(58px, 12svh); }
+    }
+    @media (max-width: 350px) and (max-height: 620px) {
+      #gameScreen[data-round-kind="shiny"] .answer-panel { row-gap: 3px; }
+      #gameScreen #shinyDetails { font-size: .78rem; }
+      #shinyDetails .colour-sample { gap: .3rem; }
+      #shinyDetails .colour-swatch { width: 16px; height: 16px; }
+      #gameScreen .colour-plane { height: 58px; }
+      #gameScreen #shinyGuess { box-sizing: border-box; width: 9ch; }
     }
     #gameScreen .prompt .description { max-width: 45ch; line-height: 1.45; }
     #gameScreen .prompt :is(.big-number, .description) { text-wrap: balance; }
@@ -1997,6 +2011,7 @@
         <div class="card prompt" id="prompt"></div>
         <div class="card answer-panel">
           <p id="roundMeta"></p>
+          <p id="shinyDetails"></p>
           <div id="classicAnswer"></div>
           <div class="field hide" id="shinyAnswer">
             <label id="shinyPickerLabel">Shiny pixel colour</label>
@@ -5179,11 +5194,12 @@
       badge.lastElementChild.textContent = kind === "number" ? "Dex No." : label;
     }
 
-    function shinyClue(image, name, marker, colour) {
-      return `<div class="shiny-clue">
+    function renderShinyClue(image, name, marker, colour) {
+      $("prompt").innerHTML = `<div class="sprite-clue shiny-clue">
         <div class="sprite-stage">${markedSprite(image, name, marker)}</div>
-        <div><h2>${escapeHtml(name)}</h2><p>Marked pixel in the regular form ${colourSwatch(colour)}</p></div>
+        <h2>${escapeHtml(name)}</h2>
       </div>`;
+      $("shinyDetails").innerHTML = `Marked pixel in the regular form ${colourSwatch(colour)}`;
     }
 
     function roundPromptText(kind, stat) {
@@ -5205,15 +5221,14 @@
       const prompt = $("prompt");
       if (game.kind === "shiny") {
         const { regular, regularColour, marker } = game.shinyRound;
-        prompt.innerHTML = shinyClue(regular, p.display, marker, regularColour);
+        renderShinyClue(regular, p.display, marker, regularColour);
         return;
       }
       if (game.flow === "classic") {
         prompt.innerHTML = `
-          <div>
+          <div class="sprite-clue">
             <div class="sprite-stage"><img crossorigin="anonymous" src="${p.sprite}" alt="${p.display}"></div>
             <h2 style="margin-top:12px">${p.display}</h2>
-            <div class="pillbar" style="justify-content:center">${typePills(p.types)}</div>
           </div>`;
         return;
       }
@@ -5244,13 +5259,11 @@
             `).join("") : `<div class="answer-row">No questions asked yet.</div>`}</div>
           </div>`;
       } else {
-        prompt.innerHTML = `<div>${statBars(p)}<div class="pillbar" style="justify-content:center;margin-top:16px">
+        prompt.innerHTML = `<div>${statBars(p)}<div class="pillbar" style="margin-top:16px">
           <span class="pill">Total ${p.total}</span>
           <span class="pill">${p.height} m</span>
           <span class="pill">${p.weight} kg</span>
           <span class="pill">${p.region || GENERATION_REGIONS[p.generation] || "Unknown"} region</span>
-          <span class="pill">${pretty(p.types[0])} type</span>
-          ${p.types[1] ? `<span class="pill">??? type</span>` : ""}
         </div></div>`;
       }
     }
@@ -6129,6 +6142,6 @@
   <script src="./static/emotes.js?v=9"></script>
   <script src="./static/online-room.js?v=37"></script>
   <script src="./static/online-doodle.js?v=10"></script>
-  <script src="./static/online.js?v=46"></script>
+  <script src="./static/online.js?v=50"></script>
 </body>
 </html>

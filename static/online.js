@@ -171,6 +171,7 @@
   }
 
   function setRoomUI(active) {
+    $("gameScreen").classList.toggle("online-game", active);
     $("homeBtn").textContent = active ? "Leave game" : "Main menu";
     $("leaveOnlineResult").classList.toggle("hide", !active);
     $("leaderboardBack").classList.remove("hide");
@@ -500,14 +501,15 @@
     }
     const phase = {
       picking: ["Choose Pokémon", "draw"], countdown: ["Get ready", "draw"],
-      preview: ["Preview", "draw"], drawing: [room.doodle?.drawer && room.doodle.drawer !== room.me ? "Guess" : "Draw", "draw"],
-      guessing: ["Guess", "guess"], "final-guess": ["Final guess", "guess"], ranking: ["Vote", "reveal"], reveal: ["Reveal", "reveal"]
+      preview: ["Preview", "draw"], drawing: room.doodle?.drawer && room.doodle.drawer !== room.me ? undefined : ["Draw", "draw"],
+      "final-guess": ["Final guess", "guess"], ranking: ["Vote", "reveal"]
     }[room.phase];
     if (!loadingClue) {
-      showRoundMode(phase ? room.mode : null);
+      const inRound = phase || ["guessing", "drawing", "reveal"].includes(room.phase);
+      showRoundMode(inRound ? room.mode : null);
       $("onlinePhase").classList.toggle("hide", !phase);
+      if (inRound) $("roundTitle").textContent = `Round ${room.number}`;
       if (phase) {
-        $("roundTitle").textContent = `Round ${room.number}`;
         $("onlinePhase").textContent = phase[0];
         $("onlinePhase").dataset.tone = phase[1];
       }
@@ -1220,7 +1222,7 @@
       }
       if (!answer.colour) throw new Error("Shiny artwork could not be loaded.");
     } else if (NUMERIC_MODES.has(kind)) {
-      Object.assign(clue, { title: p.display, image: p.sprite, types: p.types });
+      Object.assign(clue, { title: p.display, image: p.sprite });
       if (kind === "all") answer.stats = STAT_KEYS.map(key => p.stats[key]);
       else {
         answer.target = classicTarget(session);
@@ -1228,7 +1230,7 @@
       }
     } else if (kind === "shadow") {
       const image = p.spriteImage || await loadImage(p.sprite);
-      const { canvas, ctx, size } = drawPokemonToCanvas(image, 220);
+      const { canvas, ctx, size } = drawPokemonToCanvas(image);
       ctx.globalCompositeOperation = "source-in";
       ctx.fillStyle = "#171d27";
       ctx.fillRect(0, 0, size, size);
@@ -1248,8 +1250,7 @@
         return [def.id, hints];
       }));
     } else {
-      Object.assign(clue, { stats: p.stats, total: p.total, height: p.height, weight: p.weight, region: p.region,
-        types: p.types.slice(0, 1), secondType: p.types.length > 1 });
+      Object.assign(clue, { stats: p.stats, total: p.total, height: p.height, weight: p.weight, region: p.region });
     }
     Object.assign(answer, { id: p.id, speciesId: p.speciesId, sprite: p.sprite });
     const answerChoices = state.settings.choices ? await buildAnswerChoices(session, state.settings.choices.count, roster) : undefined;
@@ -1361,7 +1362,7 @@
       return;
     }
     if (mode === "shiny") {
-      $("prompt").innerHTML = shinyClue(safeImage(clue.image), String(clue.title || ""), clue.marker, safeColour(clue.colour));
+      renderShinyClue(safeImage(clue.image), String(clue.title || ""), clue.marker, safeColour(clue.colour));
     } else if (mode === "number") {
       $("prompt").innerHTML = `<div class="big-number">#${String(Number(clue.number)).padStart(4, "0")}</div>`;
     } else if (mode === "description") {
@@ -1371,18 +1372,15 @@
       $("prompt").replaceChildren(text);
     } else if (mode === "stats") {
       const stats = Object.fromEntries(STAT_KEYS.map(stat => [stat, Number(clue.stats?.[stat])]));
-      const types = Object.hasOwn(TYPE_COLORS, clue.types?.[0]) ? [clue.types[0]] : [];
       $("prompt").innerHTML = `<div>${statBars({ stats })}<p>Total ${Number(clue.total)} · ${Number(clue.height)} m ·
-        ${Number(clue.weight)} kg · ${escapeHtml(String(clue.region || "Unknown"))}</p>${typePills(types)}${clue.secondType ? " · ??? type" : ""}</div>`;
+        ${Number(clue.weight)} kg · ${escapeHtml(String(clue.region || "Unknown"))}</p></div>`;
     } else {
       const name = String(clue.title || "");
       const title = escapeHtml(name);
       const stage = mode === "shadow" ? " shadow" : mode === "pixel" ? " pixel" : "";
-      const types = Array.isArray(clue.types) ? clue.types.filter(type => Object.hasOwn(TYPE_COLORS, type)) : [];
-      $("prompt").innerHTML = `<div><div class="sprite-stage${stage}">
+      $("prompt").innerHTML = `<div class="sprite-clue"><div class="sprite-stage${stage}">
         ${markedSprite(safeImage(clue.image), name || "Pokémon clue", null)}</div>
-        ${title ? `<h2>${title}</h2>` : ""}
-        ${types.length ? `<div class="pillbar">${typePills(types)}</div>` : ""}</div>`;
+        ${title ? `<h2>${title}</h2>` : ""}</div>`;
     }
   }
 
@@ -1473,7 +1471,7 @@
     } else {
       $("feedback").classList.add("hide");
       const current = room.players.find(p => p.id === room.questions?.active);
-      $("turnStatus").textContent = canAnswer ? (isQuestion ? (questionFinal ? "Your final guess" : "") : "Submit your own guess")
+      $("turnStatus").textContent = canAnswer ? (questionFinal ? "Your final guess" : "")
         : isQuestion ? waitingText(room.players, current ? [current.id] : []) || "Waiting for the next turn"
           : waitingText(room.players, room.waitingFor) || (player.lives === 0 ? "Watching the round" : "Guess locked");
     }
