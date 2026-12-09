@@ -619,6 +619,12 @@
     .statbox.active-turn { border-color: var(--blue); background: var(--active-bg); box-shadow: inset 0 3px var(--blue); }
     .statbox.next-turn { border-color: var(--blue); border-style: dashed; }
     .statbox .player-state { color: var(--muted); margin: .2rem 0 0; }
+    .round-player-state {
+      min-height: 1lh;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
     .statbox.active-turn .player-state, .statbox.next-turn .player-state { color: var(--active-ink); font-weight: 800; }
     .statbox[data-counter-player] { position: relative; }
     .statbox[data-counter-status="ready"] {
@@ -1132,7 +1138,7 @@
         overscroll-behavior-inline: contain;
         margin-bottom: 6px;
       }
-      #gameScreen .statbox { flex: 0 0 auto; min-width: 92px; max-width: 150px; padding: 4px 7px; }
+      #gameScreen .statbox { flex: 0 0 150px; min-width: 0; padding: 4px 7px; }
       #gameScreen .prompt .sprite-stage { width: min(100%, 35svh, 300px); }
       #gameScreen .colour-plane { min-height: 0; height: clamp(62px, 16svh, 115px); }
       #gameScreen .doodle-panel > .doodle-canvas { width: min(100%, 43svh, 640px); }
@@ -1329,7 +1335,7 @@
         overscroll-behavior-inline: contain;
         margin-bottom: 6px;
       }
-      #gameScreen .statbox { flex: 0 0 auto; min-width: 92px; max-width: 150px; padding: 4px 7px; }
+      #gameScreen .statbox { flex: 0 0 150px; min-width: 0; padding: 4px 7px; }
       #gameScreen .statbox > span { font-size: .68rem; overflow-wrap: anywhere; }
       #gameScreen .statbox strong { font-size: .95rem; }
       #gameScreen .player-state, #gameScreen .counter-state, #gameScreen .survival-time {
@@ -4432,7 +4438,7 @@
           ${player.hyper ? `<small class="survival-time" data-survival-time="${index}" role="timer" aria-label="Time elapsed">0:00</small>` : ""}
           ${player.hyper && !eliminated ? `<p class="player-state" data-survival-rate="${index}"></p>` : ""}
           ${player.counter ? `<small class="counter-state"></small><canvas class="counter-card-lightning" aria-hidden="true"></canvas>` : ""}
-          ${playerState ? `<p class="player-state">${playerState}</p>` : ""}
+          <p class="player-state round-player-state" title="${playerState}">${playerState}</p>
         </div>`;
       }).join("");
       updateSurvivalHud();
