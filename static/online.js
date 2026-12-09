@@ -507,10 +507,10 @@
       preview: ["Preview", "draw"], drawing: [room.doodle?.drawer && room.doodle.drawer !== room.me ? "Guess" : "Draw", "draw"],
       guessing: ["Guess", "guess"], "final-guess": ["Final guess", "guess"], ranking: ["Vote", "reveal"], reveal: ["Reveal", "reveal"]
     }[room.phase];
+    showRoundMode(phase ? room.mode : null);
     $("onlinePhase").classList.toggle("hide", !phase);
     if (phase) {
-      const modeLabel = marathonLabels[room.mode] || (room.mode === "height" ? "Height" : "Weight");
-      $("onlinePhase").textContent = room.matchMode === "marathon" ? `${spam ? "Spam Mode" : "Marathon"} · ${modeLabel} · ${phase[0]}` : phase[0];
+      $("onlinePhase").textContent = room.matchMode === "marathon" ? `${spam ? "Spam Mode" : "Marathon"} · ${phase[0]}` : phase[0];
       $("onlinePhase").dataset.tone = phase[1];
     }
     if (newRace || (!room.race && changed && room.phase === "preparing" && room.number === 1)) recap.clear();

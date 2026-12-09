@@ -498,6 +498,7 @@
   function closeShare() {
     const previous = shareSession;
     shareSession = undefined;
+    clearTimeout(previous?.expiry);
     previous?.peer?.destroy();
   }
 
@@ -537,8 +538,11 @@
       service.open().then(connectionPeer => {
         if (done) return connectionPeer.destroy();
         peer = connectionPeer;
-        peer.on("error", () => finish(new Error("The sender’s live link is unavailable.")));
+        peer.on("error", error => finish(new Error(error.type === "peer-unavailable"
+          ? "The sender’s device is unavailable. Ask them to return to the Emotes page, then retry."
+          : "The connection service could not reach the sender. Try again.")));
         const connection = peer.connect(transferId(token), { label: transferLabel, reliable: true });
+        if (!connection) return finish(new Error("Could not start a connection to the sender. Try again."));
         const pipe = service.transport(connection, {
           open() {
             try { pipe.send({ type: "request-emote" }); }
@@ -548,7 +552,7 @@
             if (message.type !== "emote" || !safePicture(message.src)) return finish(new Error("Invalid shared emote."));
             finish(undefined, message);
           },
-          close() { finish(new Error("The emote connection closed.")); }
+          close(reason) { finish(new Error(reason || "The connection closed before the image arrived. Try again.")); }
         });
       }).catch(finish);
     });
@@ -578,6 +582,16 @@
       const peer = await service.open(transferId(token));
       if (shareSession !== session) return peer.destroy();
       session.peer = peer;
+      session.expiry = setTimeout(() => {
+        if (shareSession !== session) return;
+        closeShare();
+        $("copyEmoteLink").disabled = true;
+        $("emoteShareQr").classList.add("hide");
+        status.textContent = "This live link expired. Reopen Share to create a new one.";
+      }, 10 * 60_000);
+      peer.on("disconnected", () => {
+        if (shareSession === session && !peer.destroyed) peer.reconnect();
+      });
       peer.on("connection", connection => {
         if (connection.label !== transferLabel || shareSession !== session) return connection.close();
         const pipe = service.transport(connection, {
@@ -601,7 +615,7 @@
       $("copyEmoteLink").disabled = false;
       const qr = $("emoteShareQr");
       if (window.PokedexInviteQR.draw(qr, url.href)) qr.classList.remove("hide");
-      status.textContent = "Keep this window open until the other device receives the emote.";
+      status.textContent = "Keep this page open until the other device receives the emote. The live link lasts 10 minutes.";
     } catch {
       if (shareSession !== session) return;
       status.textContent = standaloneLink ? "Live sharing unavailable. You can copy the standalone link."
@@ -639,11 +653,12 @@
     const status = $("emoteImportStatus");
     $("emoteImportPreview").classList.add("hide");
     $("importEmote").disabled = true;
+    $("retryEmoteImport").classList.add("hide");
     importArt = undefined;
     status.textContent = live ? "Connecting to the sender…" : "Loading emote…";
     const dialog = $("emoteImportDialog");
     if (!dialog.open) dialog.showModal();
-    history.replaceState(history.state, "", location.pathname + location.search);
+    if (!live) history.replaceState(history.state, "", location.pathname + location.search);
     try {
       let src, name;
       if (live) ({ src, name } = await receiveLiveEmote(live[1], importConnection.signal));
@@ -661,10 +676,12 @@
       $("emoteImportName").value = typeof name === "string" ? name.trim().slice(0, 32) || "Shared emote" : "Shared emote";
       $("importEmote").disabled = false;
       status.textContent = "";
-    } catch {
+      if (live) history.replaceState(history.state, "", location.pathname + location.search);
+    } catch (error) {
       if (attempt !== importAttempt || !dialog.open) return;
-      status.textContent = live ? "Could not connect. Ask the sender to reopen Share and send a new live link."
+      status.textContent = live ? error.message + " If retrying fails, ask for the standalone link."
         : "This emote link could not be opened.";
+      if (live) $("retryEmoteImport").classList.remove("hide");
     }
   }
 
@@ -739,19 +756,19 @@
     try {
       await navigator.clipboard.writeText(link);
       $("emoteShareStatus").textContent = link === standaloneLink ? "Standalone link copied."
-        : "Live link copied. Keep this window open until the other device receives the emote.";
+        : "Live link copied. Keep this page open until the other device receives the emote.";
     } catch {
       $("emoteShareLink").select();
     }
   }
   $("copyEmoteLink").addEventListener("click", () => { if (shareSession?.link) copyShareLink(shareSession.link); });
   $("copyStandaloneEmote").addEventListener("click", () => { if (standaloneLink) copyShareLink(standaloneLink); });
-  $("emoteShareDialog").addEventListener("close", () => {
-    if (!$("emoteShareDialog").open) closeShare();
-  });
   window.addEventListener("pagehide", closeShare);
+  $("retryEmoteImport").addEventListener("click", offerImport);
   $("emoteImportDialog").addEventListener("close", () => {
-    if (!$("emoteImportDialog").open) importConnection?.abort();
+    if ($("emoteImportDialog").open) return;
+    importConnection?.abort();
+    if (/^#share-emote=/.test(location.hash)) history.replaceState(history.state, "", location.pathname + location.search);
   });
   $("importEmote").addEventListener("click", () => {
     const status = $("emoteImportStatus");
