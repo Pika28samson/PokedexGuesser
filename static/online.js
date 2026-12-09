@@ -30,14 +30,13 @@
   const roomSessionKey = "pokedex-guesser-online-seat-v1";
   const listNames = new Intl.ListFormat("en", { type: "conjunction" });
   const recap = new Map();
-  const emotes = new Map([
-    ["thumbs", ["Thumbs up", "emote_king_thumbs_up_01.webp"]], ["cry", ["Crying", "emote_king_cry.webp"]],
-    ["laugh", ["Laughing", "emote_king_laugh.webp"]], ["angry", ["Angry", "emote_king_angry.webp"]]
-  ]);
   let lastEmote = -Infinity;
   const answerFields = ["classicAnswer", "shinyAnswer", "questionAnswer", "nameAnswer", "multipleChoiceAnswer", "submitAnswer", "skipRound"];
   let hudDisplayTimer;
-  let lightningFrame;
+  let counterFrame;
+  let counterCanvases = [];
+  let counterFlashUntil;
+  let lastLightningDraw = -Infinity;
   const isHost = () => Boolean(room && room.host === room.me);
   const canDoodle = () => room?.players.filter(player => !player.departed).length >= 3;
   const currentScreen = () => document.querySelector(".screen.active")?.id;
@@ -249,8 +248,7 @@
     return start + (sample(cell + 1) - start) * blend * blend * (3 - 2 * blend);
   }
 
-  function drawCounterLightning(time) {
-    const canvas = $("counterLightning");
+  function drawCounterLightning(canvas, time) {
     const ctx = canvas.getContext("2d");
     const width = canvas.clientWidth, height = canvas.clientHeight;
     if (!ctx || width < 2 || height < 2) return;
@@ -264,7 +262,9 @@
     ctx.clearRect(0, 0, width, height);
     ctx.lineJoin = ctx.lineCap = "round";
 
-    const edge = Math.min(20, Math.max(8, Math.min(width, height) * .035));
+    const compact = canvas.id !== "counterLightning";
+    const edge = compact ? 4 : Math.min(20, Math.max(8, Math.min(width, height) * .035));
+    if (width <= edge * 2 || height <= edge * 2) return;
     const corners = [[edge, edge], [width - edge, edge], [width - edge, height - edge], [edge, height - edge]];
     const perimeter = 2 * (width + height - 4 * edge);
     const seconds = time / 1000;
@@ -293,7 +293,7 @@
         const taper = Math.min(1, distance / 38, (length - distance) / 38);
         const large = lightningNoise(distance / 29 - seconds * 3.1, seed);
         const fine = lightningNoise(distance / 5 + seconds * 8, seed + 173);
-        const depth = taper * (large * edge * 1.03 + fine * 4);
+        const depth = taper * (large * edge * 1.03 + fine * (compact ? 2 : 4));
         points.push({ distance, depth });
         ctx.lineTo(...point(distance, depth));
       }
@@ -306,7 +306,7 @@
         core.addColorStop(fraction, `rgb(${Math.round(105 + intensity * 150)} ${Math.round(185 + intensity * 70)} 255 / ${.57 + intensity * .43})`);
         glow.addColorStop(fraction, `rgb(45 147 255 / ${.12 + intensity * .31})`);
       }
-      ctx.lineWidth = 6.5;
+      ctx.lineWidth = compact ? 4 : 6.5;
       ctx.strokeStyle = glow;
       ctx.stroke();
       ctx.lineWidth = 1.4;
@@ -325,7 +325,7 @@
         for (let step = 1; step <= 9; step++) {
           const fraction = step / 9;
           const distance = root.distance + direction * reach * fraction;
-          const drift = lightningNoise(fraction * 8 - seconds * 4, seed + fork * 97) * 7;
+          const drift = lightningNoise(fraction * 8 - seconds * 4, seed + fork * 97) * (compact ? 3 : 7);
           const depth = root.depth + fraction * (edge * (1 + fork * .33) + drift);
           ctx.lineTo(...point(distance, depth));
         }
@@ -340,42 +340,57 @@
     }
   }
 
-  function setCounterEffect(state) {
-    const effect = $("counterEffect");
-    if (effect.dataset.state === state) return;
-    effect.dataset.state = state;
-    cancelAnimationFrame(lightningFrame);
-    if (state !== "paralyzed") return;
-    let lastDraw = -Infinity;
-    const animate = now => {
-      if (now - lastDraw >= 1000 / 36) {
-        drawCounterLightning(reducedMotion.matches ? 0 : now);
-        lastDraw = now;
-      }
-      if (!reducedMotion.matches) lightningFrame = requestAnimationFrame(animate);
-    };
-    lightningFrame = requestAnimationFrame(animate);
+  function counterFlashOpacity(remainingMs) {
+    const elapsed = (5000 - remainingMs) / 1000;
+    const phase = elapsed * (.65 + .15 * elapsed);
+    return .4 + .6 * (.5 + .5 * Math.cos(2 * Math.PI * phase));
   }
 
-  window.addEventListener("resize", () => {
-    if (reducedMotion.matches && $("counterEffect").dataset.state === "paralyzed") drawCounterLightning(0);
-  });
-  reducedMotion.addEventListener("change", () => {
-    if ($("counterEffect").dataset.state !== "paralyzed") return;
-    $("counterEffect").dataset.state = "";
-    setCounterEffect("paralyzed");
-  });
+  function animateCounterEffects(time) {
+    counterFrame = undefined;
+    if (counterFlashUntil !== undefined) {
+      const remaining = counterFlashUntil - Date.now();
+      $("counterEffect").style.opacity = remaining > 0 ? counterFlashOpacity(remaining) : 0;
+      if (remaining <= 0) counterFlashUntil = undefined;
+    }
+    if (counterCanvases.length && time - lastLightningDraw >= 1000 / 36) {
+      for (const canvas of counterCanvases) drawCounterLightning(canvas, time);
+      lastLightningDraw = time;
+    }
+    if (counterFlashUntil !== undefined || counterCanvases.length) {
+      counterFrame = requestAnimationFrame(animateCounterEffects);
+    }
+  }
+
+  function setCounterEffects(state, flashUntil, canvases) {
+    const effect = $("counterEffect");
+    effect.dataset.state = state;
+    counterCanvases = state === "paralyzed" ? [$("counterLightning"), ...canvases] : canvases;
+    counterFlashUntil = reducedMotion.matches ? undefined : flashUntil;
+    if (counterFlashUntil === undefined) effect.style.opacity = "";
+    if (!reducedMotion.matches && (counterFlashUntil !== undefined || counterCanvases.length)) {
+      counterFrame ??= requestAnimationFrame(animateCounterEffects);
+    } else {
+      if (counterFrame !== undefined) cancelAnimationFrame(counterFrame);
+      counterFrame = undefined;
+      lastLightningDraw = -Infinity;
+      for (const canvas of counterCanvases) drawCounterLightning(canvas, 0);
+    }
+  }
+
+  window.addEventListener("resize", updateCounterHud);
+  reducedMotion.addEventListener("change", updateCounterHud);
 
   function updateCounterHud() {
     const notice = $("counterNotice");
     const me = room?.race && room.players.find(player => player.id === room.me);
     const counter = me?.counter;
-    const now = Date.now() - (game?.hyperClockOffset ?? 0);
+    const offset = game?.hyperClockOffset ?? 0;
+    const now = Date.now() - offset;
     const playerName = id => room.players.find(player => player.id === id)?.name ?? "a rival";
     const seconds = until => Math.ceil((until - now) / 1000);
     const incomingAttack = now < counter?.incoming?.deadline;
     const paralysis = now < counter?.paralyzedUntil;
-    setCounterEffect(incomingAttack ? "incoming" : paralysis ? "paralyzed" : "");
     let message = "";
     if (incomingAttack) {
       message = "Incoming attack.";
@@ -388,13 +403,22 @@
     notice.classList.toggle("hide", !message);
     notice.classList.toggle("visually-hidden", incomingAttack);
 
-    if (!room?.race) return;
-    for (const element of $("hud").querySelectorAll("[data-counter-player]")) {
-      const player = game?.players[element.dataset.counterPlayer];
+    const canvases = [];
+    for (const box of $("hud").querySelectorAll("[data-counter-player]")) {
+      const player = room?.race && game?.players[box.dataset.counterPlayer];
       const status = player?.counter;
-      if (!status) continue;
-      const incoming = status.incoming && now < status.incoming.deadline;
+      if (!status) {
+        delete box.dataset.counterStatus;
+        continue;
+      }
+      const element = box.querySelector(".counter-state");
+      const incoming = now < status.incoming?.deadline;
       const paralyzed = now < status.paralyzedUntil;
+      const coolingDown = now < status.cooldownUntil;
+      const required = status.requiredStreak ?? 3;
+      const ready = !incoming && !paralyzed && !coolingDown && status.streak >= required;
+      box.dataset.counterStatus = incoming ? "incoming" : paralyzed ? "paralyzed" : ready ? "ready" : "";
+      if (paralyzed) canvases.push(box.querySelector(".counter-card-lightning"));
       const labels = [];
       if (incoming) {
         const remaining = status.incoming.remaining ?? 1;
@@ -403,15 +427,17 @@
       else if (paralyzed) labels.push(`Paralyzed · ${seconds(status.paralyzedUntil)}s`);
       else if (now < status.blockedUntil) labels.push(`+10% points · ${seconds(status.blockedUntil)}s`);
       else if (now < status.immuneUntil) labels.push(`Protected · ${seconds(status.immuneUntil)}s`);
-      if (now < status.cooldownUntil) labels.push(`Attacked ${playerName(status.lastTarget)} · cooldown ${seconds(status.cooldownUntil)}s`);
+      if (coolingDown) labels.push(`Attacked ${playerName(status.lastTarget)} · cooldown ${seconds(status.cooldownUntil)}s`);
       else if (!incoming && !paralyzed) {
-        const required = status.requiredStreak ?? 3;
-        labels.push(status.streak >= required ? `Attack ready · streak ${status.streak}` : `Attack streak ${status.streak}/${required}`);
+        labels.push(ready ? `Attack ready · streak ${status.streak}` : `Attack streak ${status.streak}/${required}`);
       }
       const label = labels.join(" · ");
       if (element.textContent !== label) element.textContent = label;
       element.dataset.threat = Boolean(incoming || paralyzed);
     }
+    const flashUntil = incomingAttack && counter.incoming.deadline - now <= 5000
+      ? counter.incoming.deadline + offset : undefined;
+    setCounterEffects(incomingAttack ? "incoming" : paralysis ? "paralyzed" : "", flashUntil, canvases);
   }
 
   function disconnect(message, preserveSeat = false) {
@@ -1084,15 +1110,14 @@
 
   function showEmote(id, emote) {
     const player = room?.players.find(member => member.id === id);
-    const info = emotes.get(emote);
+    const info = window.PokedexEmotes.resolve(emote);
     if (!player || !info) return;
-    const [title, file] = info;
     const stream = $("emoteStream");
     const card = document.createElement("div");
     card.className = "emote-pop";
     const picture = document.createElement("img");
-    picture.src = `./static/${file}`;
-    picture.alt = title;
+    picture.src = info.src;
+    picture.alt = info.name;
     const name = document.createElement("span");
     name.textContent = player.name;
     card.append(picture, name);
@@ -1103,7 +1128,7 @@
 
   function relayEmote(player, emote) {
     const now = Date.now();
-    if (!emotes.has(emote) || player.departed || now - (player.lastEmote ?? -Infinity) < 900) return;
+    if (player.departed || now - (player.lastEmote ?? -Infinity) < 900 || !window.PokedexEmotes.resolve(emote)) return;
     player.lastEmote = now;
     showEmote(player.id, emote);
     for (const link of links) {
@@ -1578,11 +1603,26 @@
     catch { $("roomInvite").open = true; showInvite(); status("Copy the invite link from the QR section."); }
   });
   $("roomInvite").addEventListener("toggle", () => { if ($("roomInvite").open) showInvite(); });
-  $("emoteOptions").innerHTML = [...emotes].map(([id, [title, file]]) =>
-    `<button type="button" data-emote="${id}" aria-label="${title}"><img alt="" src="./static/${file}"></button>`).join("");
+  $("roomEmotes").addEventListener("toggle", () => {
+    if (!$("roomEmotes").open) return;
+    $("emoteOptions").replaceChildren(...window.PokedexEmotes.equipped().map((emote, index) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.emoteSlot = index;
+      button.setAttribute("aria-label", emote.name);
+      const image = document.createElement("img");
+      image.alt = "";
+      image.src = emote.src;
+      button.append(image);
+      return button;
+    }));
+  });
   $("emoteOptions").addEventListener("click", event => {
-    const emote = event.target.closest("[data-emote]")?.dataset.emote;
-    if (!emotes.has(emote) || !seat || performance.now() - lastEmote < 900) return;
+    const index = event.target.closest("[data-emote-slot]")?.dataset.emoteSlot;
+    if (index === undefined || !seat || performance.now() - lastEmote < 900) return;
+    const selection = window.PokedexEmotes.equipped()[Number(index)];
+    if (!selection) return;
+    const emote = selection.src.startsWith("data:") ? selection.src : selection.id;
     lastEmote = performance.now();
     $("roomEmotes").open = false;
     if (authority) relayEmote(authority.player, emote);

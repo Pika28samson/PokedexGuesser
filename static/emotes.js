@@ -1,0 +1,597 @@
+(() => {
+  "use strict";
+
+  const builtins = [
+    ["thumbs", "Thumbs up", "thumbs_up_01"],
+    ["cry", "Crying", "cry"],
+    ["laugh", "Laughing", "laugh"],
+    ["angry", "Angry", "angry"]
+  ].map(([id, name, file]) => ({ id, name, src: `./static/emote_king_${file}.webp` }));
+  const defaults = builtins.map(emote => emote.id);
+  const storageKey = "pokedex-guesser-emotes-v1";
+  const maxImageLength = 300_000;
+  const legacyFrame = { left: 42, top: 62, width: 172, height: 138 };
+  const editor = $("emoteCanvas");
+  const viewport = $("emoteCanvasViewport");
+  const context = editor.getContext("2d");
+  const frameButton = document.createElement("button");
+  frameButton.type = "button";
+  frameButton.disabled = true;
+  frameButton.textContent = "Background (locked)";
+  let collection = [];
+  let slots = [...defaults];
+  let selectedSlot = 0;
+  let project;
+  let framePromise;
+  let frame;
+  let gesture;
+  let zoom = 1;
+  let pan = false;
+  let importArt;
+
+  function safePicture(src) {
+    if (typeof src !== "string" || src.length > maxImageLength ||
+        !/^data:image\/(?:webp;base64,UklGR[A-Za-z0-9+/]+|png;base64,iVBORw0KGgo[A-Za-z0-9+/]+)={0,2}$/.test(src)) return false;
+    const start = src.indexOf(",") + 1;
+    if (src.length - start < 40 || (src.length - start) % 4 !== 0) return false;
+    const header = atob(src.slice(start, start + 40));
+    const bytes = new DataView(Uint8Array.from(header, char => char.charCodeAt(0)).buffer);
+    let width, height;
+    if (src.startsWith("data:image/png") && header.slice(12, 16) === "IHDR") {
+      width = bytes.getUint32(16);
+      height = bytes.getUint32(20);
+    } else if (header.slice(8, 12) === "WEBP") {
+      const codec = header.slice(12, 16);
+      if (codec === "VP8X" && !(bytes.getUint8(20) & 2)) {
+        width = 1 + (bytes.getUint32(23, true) >>> 8);
+        height = 1 + (bytes.getUint32(26, true) >>> 8);
+      } else if (codec === "VP8L" && bytes.getUint8(20) === 47) {
+        const size = bytes.getUint32(21, true);
+        width = 1 + (size & 0x3fff);
+        height = 1 + (size >>> 14 & 0x3fff);
+      } else if (codec === "VP8 " && header.slice(23, 26) === "\x9d\x01\x2a") {
+        width = bytes.getUint16(26, true) & 0x3fff;
+        height = bytes.getUint16(28, true) & 0x3fff;
+      }
+    }
+    return width > 0 && height > 0 && width <= 512 && height <= 512;
+  }
+
+  function resolve(value) {
+    return builtins.find(emote => emote.id === value) ??
+      (safePicture(value) ? { name: "Custom emote", src: value } : undefined);
+  }
+
+  function equipped() {
+    return slots.map(id => [...builtins, ...collection].find(emote => emote.id === id));
+  }
+
+  try {
+    const saved = JSON.parse(localStorage.getItem(storageKey));
+    if (Array.isArray(saved?.collection)) collection = saved.collection.filter(emote =>
+      typeof emote?.id === "string" && typeof emote.name === "string" && safePicture(emote.src));
+    if (saved?.slots?.length === 4 && new Set(saved.slots).size === 4 &&
+        saved.slots.every(id => defaults.includes(id) || collection.some(emote => emote.id === id))) slots = saved.slots;
+  } catch { /* The built-in set is usable without storage. */ }
+
+  function persist(nextCollection, nextSlots, status) {
+    try {
+      localStorage.setItem(storageKey, JSON.stringify({ collection: nextCollection, slots: nextSlots }));
+    } catch {
+      status.textContent = "Could not save on this device. Free some browser storage and try again.";
+      return false;
+    }
+    collection = nextCollection;
+    slots = nextSlots;
+    return true;
+  }
+
+  function button(label, action) {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.textContent = label;
+    item.addEventListener("click", action);
+    return item;
+  }
+
+  function thumb(emote) {
+    const image = document.createElement("img");
+    image.src = emote.src;
+    image.alt = emote.name;
+    return image;
+  }
+
+  function equip(id, status = $("emoteStatus")) {
+    const next = [...slots];
+    const previous = next.indexOf(id);
+    if (previous >= 0) next[previous] = next[selectedSlot];
+    next[selectedSlot] = id;
+    if (!persist(collection, next, status)) return false;
+    render();
+    $("emoteStatus").textContent = `Slot ${selectedSlot + 1} updated.`;
+    return true;
+  }
+
+  function previewEmote(emote) {
+    const dialog = $("emotePreviewDialog");
+    const status = $("emotePreviewStatus");
+    $("emotePreviewName").textContent = emote.name;
+    $("emotePreviewImage").src = emote.src;
+    status.textContent = "";
+    $("emotePreviewActions").replaceChildren(
+      button("Equip", () => {
+        if (!equip(emote.id, status)) return;
+        dialog.close();
+        [...$("emoteCollection").querySelectorAll(".emote-preview-button")]
+          .find(control => control.dataset.emoteId === emote.id)?.focus();
+      }),
+      button("Share", () => {
+        dialog.close();
+        share(emote);
+      }),
+      button("Edit", () => {
+        dialog.close();
+        openEditor(collection.includes(emote) ? emote : { name: `${emote.name} edit`, src: emote.src });
+      })
+    );
+    dialog.showModal();
+  }
+
+  function removeEmote(emote) {
+    if (!confirm(`Delete “${emote.name}”?`)) return;
+    const nextSlots = slots.map(id => id === emote.id ? defaults.find(item => !slots.includes(item)) : id);
+    if (!persist(collection.filter(item => item !== emote), nextSlots, $("emoteEditorStatus"))) return;
+    project = undefined;
+    screen("emotesScreen");
+    $("emoteStatus").textContent = "Emote deleted.";
+  }
+
+  function render() {
+    $("emoteSlots").replaceChildren(...equipped().map((emote, index) => {
+      const slot = button(`Slot ${index + 1}`, () => {
+        selectedSlot = index;
+        for (const [position, element] of [...$("emoteSlots").children].entries()) {
+          element.setAttribute("aria-pressed", position === index);
+        }
+      });
+      slot.prepend(thumb(emote));
+      slot.setAttribute("aria-pressed", index === selectedSlot);
+      return slot;
+    }));
+    $("emoteCollection").replaceChildren(...[...builtins, ...collection].map(emote => {
+      const card = document.createElement("article");
+      card.className = "card emote-card";
+      const preview = button(emote.name, () => previewEmote(emote));
+      preview.className = "ghost emote-preview-button";
+      preview.dataset.emoteId = emote.id;
+      preview.setAttribute("aria-haspopup", "dialog");
+      const image = thumb(emote);
+      image.alt = "";
+      preview.prepend(image);
+      card.append(preview, button("Equip", () => equip(emote.id)));
+      return card;
+    }));
+  }
+
+  function canvas(width, height) {
+    return Object.assign(document.createElement("canvas"), { width, height });
+  }
+
+  function loadPicture(src) {
+    return new Promise((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error("The image could not be loaded."));
+      image.src = src;
+    });
+  }
+
+  async function prepareFrame() {
+    // Keep the supplied frame usable from local files and when its asset URL is unavailable.
+    const image = await loadPicture("data:image/webp;base64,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");
+    const base = canvas(image.width, image.height);
+    base.getContext("2d").drawImage(image, 0, 0);
+    frame = { base };
+    return frame;
+  }
+
+  function getFrame() {
+    framePromise ??= prepareFrame().catch(error => {
+      framePromise = undefined;
+      throw error;
+    });
+    return framePromise;
+  }
+
+  function newDrawing() {
+    return { type: "drawing", opacity: 1, image: canvas(editor.width, editor.height) };
+  }
+
+  function imageLayer(image) {
+    const { width, height } = frame.base;
+    return { type: "image", opacity: 1, image, x: width / 2, y: height / 2, scale: 100, rotation: 0 };
+  }
+
+  function fitImage(image, bounds) {
+    return Math.min(bounds.width / image.width, bounds.height / image.height);
+  }
+
+  function expandLegacyImage(layer) {
+    return { ...layer, x: layer.x + legacyFrame.left, y: layer.y + legacyFrame.top,
+      scale: layer.scale * fitImage(layer.image, legacyFrame) / fitImage(layer.image, frame.base) };
+  }
+
+  function sharedImageLayer(image) {
+    const layer = imageLayer(image);
+    const aspect = image.width / image.height;
+    const legacyDifference = Math.abs(aspect - legacyFrame.width / legacyFrame.height);
+    const fullDifference = Math.abs(aspect - frame.base.width / frame.base.height);
+    if (legacyDifference >= fullDifference) return layer;
+    return expandLegacyImage({ ...layer, x: legacyFrame.width / 2, y: legacyFrame.height / 2 });
+  }
+
+  function renderArt(ink, layers) {
+    const { base } = frame;
+    ink.clearRect(0, 0, base.width, base.height);
+    ink.drawImage(base, 0, 0);
+    for (const layer of layers) {
+      ink.save();
+      ink.globalAlpha = layer.opacity;
+      if (layer.type === "image") {
+        const fit = fitImage(layer.image, base) * layer.scale / 100;
+        const width = layer.image.width * fit, height = layer.image.height * fit;
+        ink.translate(layer.x, layer.y);
+        ink.rotate(layer.rotation * Math.PI / 180);
+        ink.drawImage(layer.image, -width / 2, -height / 2, width, height);
+      } else {
+        ink.drawImage(layer.image, 0, 0);
+      }
+      ink.restore();
+    }
+  }
+
+  function refreshEditor() {
+    const { layers, selected } = project;
+    const layer = layers[selected];
+    const isImage = layer?.type === "image";
+    $("emotePenTools").classList.toggle("hide", !layer || isImage);
+    $("emoteImageTools").classList.toggle("hide", !isImage);
+    $("emoteOpacity").disabled = !layer;
+    $("emoteOpacity").value = Math.round((layer?.opacity ?? 1) * 100);
+    $("emoteOpacityValue").textContent = `${$("emoteOpacity").value}%`;
+    $("raiseEmoteLayer").disabled = !layer || selected === layers.length - 1;
+    $("lowerEmoteLayer").disabled = !layer || selected === 0;
+    $("deleteEmoteLayer").disabled = !layer;
+    if (isImage) {
+      $("emoteImageScale").value = layer.scale;
+      $("emoteImageRotation").value = layer.rotation;
+    }
+    $("emoteLayers").replaceChildren(...layers.map((item, index) => {
+      const control = button(item.name, () => {
+        project.selected = index;
+        refreshEditor();
+        $("emoteLayers").children[layers.length - 1 - index].focus();
+      });
+      control.setAttribute("aria-pressed", selected === index);
+      return control;
+    }).reverse(), frameButton);
+    renderArt(context, layers);
+  }
+
+  function addLayer(layer) {
+    layer.name = `${layer.type === "image" ? "Image" : "Drawing"} ${project.nextLayer++}`;
+    project.layers.push(layer);
+    project.selected = project.layers.length - 1;
+    project.dirty = true;
+    refreshEditor();
+  }
+
+  async function openEditor(emote) {
+    $("emoteStatus").textContent = "";
+    try {
+      await getFrame();
+      editor.width = frame.base.width;
+      editor.height = frame.base.height;
+      const legacy = emote?.canvasWidth !== editor.width;
+      const layers = emote?.layers ? await Promise.all(emote.layers.map(async ({ src, ...layer }) => {
+        const image = await loadPicture(src);
+        if (layer.type === "image") {
+          const restored = { ...layer, image };
+          return legacy ? expandLegacyImage(restored) : restored;
+        }
+        const drawing = newDrawing().image;
+        drawing.getContext("2d").drawImage(image, legacy ? legacyFrame.left : 0, legacy ? legacyFrame.top : 0);
+        return { ...layer, image: drawing };
+      })) : emote ? [{ ...sharedImageLayer(await loadPicture(emote.src)), name: "Imported image" }] : [];
+      project = { id: emote?.id, layers, selected: layers.length - 1, nextLayer: emote?.nextLayer ?? layers.length + 1, dirty: false };
+      $("deleteSavedEmote").classList.toggle("hide", !project.id);
+      $("emoteName").value = emote?.name ?? "";
+      $("emoteEditorStatus").textContent = "";
+      if (!layers.length) {
+        addLayer(newDrawing());
+        project.dirty = false;
+      } else refreshEditor();
+      screen("emoteEditorScreen");
+      setPan(false);
+      setZoom(1);
+      viewport.scrollLeft = viewport.scrollTop = 0;
+    } catch (error) {
+      console.error("Could not open the emote editor.", error);
+      $("emoteStatus").textContent = "Could not open the emote maker. Try again.";
+    }
+  }
+
+  function moveLayer(offset) {
+    const { layers, selected } = project;
+    const next = selected + offset;
+    if (!layers[selected] || !layers[next]) return;
+    [layers[selected], layers[next]] = [layers[next], layers[selected]];
+    project.selected = next;
+    project.dirty = true;
+    refreshEditor();
+  }
+
+  function pointerPosition(event) {
+    const box = editor.getBoundingClientRect();
+    return { x: (event.clientX - box.left) * editor.width / box.width, y: (event.clientY - box.top) * editor.height / box.height };
+  }
+
+  function setZoom(value) {
+    const view = viewport.getBoundingClientRect();
+    const before = editor.getBoundingClientRect();
+    const centerX = view.left + viewport.clientWidth / 2;
+    const centerY = view.top + viewport.clientHeight / 2;
+    const x = (centerX - before.left) / before.width;
+    const y = (centerY - before.top) / before.height;
+    zoom = Math.max(.5, Math.min(4, value));
+    editor.style.setProperty("--emote-zoom", zoom);
+    $("emoteZoomOut").disabled = zoom === .5;
+    $("emoteZoomIn").disabled = zoom === 4;
+    $("emoteZoomReset").textContent = `${zoom * 100}%`;
+    const after = editor.getBoundingClientRect();
+    viewport.scrollLeft += after.left + after.width * x - centerX;
+    viewport.scrollTop += after.top + after.height * y - centerY;
+  }
+
+  function setPan(enabled) {
+    pan = enabled;
+    editor.dataset.pan = pan;
+    $("emotePan").setAttribute("aria-pressed", pan);
+  }
+
+  function paint(from, to, layer) {
+    const ink = layer.image.getContext("2d");
+    ink.save();
+    ink.strokeStyle = ink.fillStyle = $("emotePenColour").value;
+    ink.lineWidth = Number($("emotePenSize").value);
+    ink.lineCap = "round";
+    ink.beginPath();
+    if (from.x === to.x && from.y === to.y) {
+      ink.arc(to.x, to.y, ink.lineWidth / 2, 0, Math.PI * 2);
+      ink.fill();
+    } else {
+      ink.moveTo(from.x, from.y);
+      ink.lineTo(to.x, to.y);
+      ink.stroke();
+    }
+    ink.restore();
+  }
+
+  editor.addEventListener("pointerdown", event => {
+    if (gesture || event.button !== 0) return;
+    if (pan) {
+      gesture = { id: event.pointerId, panX: event.clientX, panY: event.clientY };
+      editor.setPointerCapture(event.pointerId);
+      return;
+    }
+    const layer = project?.layers[project.selected];
+    if (!layer) return;
+    const point = pointerPosition(event);
+    gesture = { id: event.pointerId, point, layer };
+    editor.setPointerCapture(event.pointerId);
+    if (layer.type === "drawing") paint(point, point, layer);
+    project.dirty = true;
+    renderArt(context, project.layers);
+  });
+
+  editor.addEventListener("pointermove", event => {
+    if (gesture?.id !== event.pointerId) return;
+    if (gesture.panX !== undefined) {
+      viewport.scrollLeft += gesture.panX - event.clientX;
+      viewport.scrollTop += gesture.panY - event.clientY;
+      gesture.panX = event.clientX;
+      gesture.panY = event.clientY;
+      return;
+    }
+    const to = pointerPosition(event);
+    const { point, layer } = gesture;
+    if (layer.type === "drawing") paint(point, to, layer);
+    else {
+      layer.x += to.x - point.x;
+      layer.y += to.y - point.y;
+    }
+    gesture.point = to;
+    renderArt(context, project.layers);
+  });
+  for (const event of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    editor.addEventListener(event, ({ pointerId }) => { if (gesture?.id === pointerId) gesture = undefined; });
+  }
+
+  function updateLayer(key, value) {
+    const layer = project?.layers[project.selected];
+    if (!layer) return;
+    layer[key] = value;
+    project.dirty = true;
+    renderArt(context, project.layers);
+  }
+
+  function encodeImage(source, limit = 48_000, preserveSize = false) {
+    const output = canvas(source.width, source.height);
+    while (output.width > 0 && output.height > 0) {
+      output.getContext("2d").drawImage(source, 0, 0, output.width, output.height);
+      for (const quality of [.9, .72, .52]) {
+        const src = output.toDataURL("image/webp", quality);
+        if (src.length <= limit && safePicture(src)) return src;
+      }
+      if (preserveSize) break;
+      output.width = Math.floor(output.width * .8);
+      output.height = Math.floor(output.height * .8);
+    }
+    throw new Error("The image could not be saved.");
+  }
+
+  function shareUrl(src) {
+    const url = new URL(location.pathname, location.href);
+    const separator = src.indexOf(",");
+    const format = src.startsWith("data:image/webp") ? "w" : "p";
+    const payload = src.slice(separator + 1).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+    url.hash = `emote=${format}${payload}`;
+    return url.href;
+  }
+
+  async function share(emote) {
+    const status = $("emoteShareStatus");
+    status.textContent = "Preparing QR code…";
+    $("emoteShareQr").classList.add("hide");
+    $("emoteShareLink").value = "";
+    $("copyEmoteLink").disabled = true;
+    $("downloadEmote").href = emote.src;
+    $("downloadEmote").download = emote.name + (emote.src.endsWith(".webp") || emote.src.startsWith("data:image/webp") ? ".webp" : ".png");
+    $("emoteShareDialog").showModal();
+    try {
+      const image = await loadPicture(emote.src);
+      const src = safePicture(emote.src) ? emote.src : encodeImage(image);
+      $("emoteShareLink").value = shareUrl(src);
+      $("copyEmoteLink").disabled = false;
+      const qr = $("emoteShareQr");
+      const link = shareUrl(src);
+      const compact = new TextEncoder().encode(link).length > 2953;
+      const qrLink = compact ? shareUrl(encodeImage(image, 2953 - shareUrl("data:image/webp;base64,").length)) : link;
+      if (!window.PokedexInviteQR.draw(qr, qrLink)) throw new Error("QR code too large.");
+      qr.classList.remove("hide");
+      status.textContent = compact ? "The QR code imports a smaller copy. Use the link for full quality." : "";
+    } catch {
+      status.textContent = "Could not prepare the QR code. You can download the image.";
+    }
+  }
+
+  function saveEditor() {
+    const status = $("emoteEditorStatus");
+    try {
+      const { id, layers, nextLayer } = project;
+      const src = encodeImage(editor, maxImageLength, true);
+      const savedLayers = layers.map(({ image, ...layer }) => ({
+        ...layer, src: layer.type === "drawing" ? image.toDataURL("image/png") : encodeImage(image)
+      }));
+      const emote = { id: id ?? crypto.randomUUID(), name: $("emoteName").value.trim() || "My emote",
+        src, layers: savedLayers, nextLayer, canvasWidth: editor.width };
+      const next = id ? collection.map(item => item.id === id ? emote : item) : [...collection, emote];
+      if (!persist(next, slots, status)) return;
+      project = undefined;
+      screen("emotesScreen");
+      $("emoteStatus").textContent = "Emote saved. Choose a slot to equip it.";
+    } catch {
+      status.textContent = "Could not save this emote.";
+    }
+  }
+
+  async function offerImport() {
+    const match = location.hash.match(/^#emote=([wp])([A-Za-z0-9_-]+)$/);
+    if (!match) return;
+    history.replaceState(history.state, "", location.pathname + location.search);
+    const payload = match[2].replaceAll("-", "+").replaceAll("_", "/");
+    const format = match[1] === "w" ? "webp" : "png";
+    const src = `data:image/${format};base64,${payload.padEnd(Math.ceil(payload.length / 4) * 4, "=")}`;
+    try {
+      if (!safePicture(src)) throw new Error("Invalid emote data.");
+      importArt = await loadPicture(src);
+      $("emoteImportPreview").src = src;
+      $("emoteImportStatus").textContent = "";
+      $("emoteImportDialog").showModal();
+    } catch {
+      if (!window.OnlineGame?.active()) screen("emotesScreen");
+      $("emoteStatus").textContent = "This emote link could not be opened.";
+    }
+  }
+
+  $("makeEmote").addEventListener("click", () => openEditor());
+  $("deleteSavedEmote").addEventListener("click", () => {
+    const saved = collection.find(item => item.id === project?.id);
+    if (saved) removeEmote(saved);
+  });
+  $("emoteZoomOut").addEventListener("click", () => setZoom(zoom - .25));
+  $("emoteZoomIn").addEventListener("click", () => setZoom(zoom + .25));
+  $("emoteZoomReset").addEventListener("click", () => setZoom(1));
+  $("emotePan").addEventListener("click", () => setPan(!pan));
+  $("closeEmoteEditor").addEventListener("click", () => {
+    if (project?.dirty && !confirm("Discard unsaved changes?")) return;
+    project = undefined;
+    screen("emotesScreen");
+  });
+  $("saveEmote").addEventListener("click", saveEditor);
+  $("emoteName").addEventListener("input", () => { project.dirty = true; });
+  $("addEmoteDrawing").addEventListener("click", () => addLayer(newDrawing()));
+  $("addEmoteImage").addEventListener("click", () => $("emoteImageFile").click());
+  $("emoteImageFile").addEventListener("change", async event => {
+    const file = event.target.files[0];
+    event.target.value = "";
+    if (!file) return;
+    const editing = project;
+    const url = URL.createObjectURL(file);
+    try {
+      const image = await loadPicture(url);
+      if (project !== editing) return;
+      const fit = Math.min(1, 512 / Math.max(image.width, image.height));
+      const layer = canvas(Math.max(1, Math.round(image.width * fit)), Math.max(1, Math.round(image.height * fit)));
+      layer.getContext("2d").drawImage(image, 0, 0, layer.width, layer.height);
+      addLayer(imageLayer(layer));
+      $("emoteEditorStatus").textContent = "";
+    } catch {
+      $("emoteEditorStatus").textContent = "Could not open that image.";
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  });
+  $("raiseEmoteLayer").addEventListener("click", () => moveLayer(1));
+  $("lowerEmoteLayer").addEventListener("click", () => moveLayer(-1));
+  $("deleteEmoteLayer").addEventListener("click", () => {
+    project.layers.splice(project.selected, 1);
+    project.selected = Math.min(project.selected, project.layers.length - 1);
+    project.dirty = true;
+    refreshEditor();
+  });
+  $("emoteOpacity").addEventListener("input", event => {
+    updateLayer("opacity", Number(event.target.value) / 100);
+    $("emoteOpacityValue").textContent = `${event.target.value}%`;
+  });
+  $("emoteImageScale").addEventListener("input", event => updateLayer("scale", Number(event.target.value)));
+  $("emoteImageRotation").addEventListener("input", event => updateLayer("rotation", Number(event.target.value)));
+  $("copyEmoteLink").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText($("emoteShareLink").value);
+      $("emoteShareStatus").textContent = "Link copied.";
+    } catch {
+      $("emoteShareLink").select();
+    }
+  });
+  $("importEmote").addEventListener("click", async () => {
+    const status = $("emoteImportStatus");
+    if (!importArt || !$("emoteImportName").reportValidity()) return;
+    try {
+      await getFrame();
+      const output = canvas(frame.base.width, frame.base.height);
+      renderArt(output.getContext("2d"), [sharedImageLayer(importArt)]);
+      const emote = { id: crypto.randomUUID(), name: $("emoteImportName").value.trim() || "Shared emote",
+        src: encodeImage(output, maxImageLength, true) };
+      if (!persist([...collection, emote], slots, status)) return;
+      $("emoteImportDialog").close();
+      if (!window.OnlineGame?.active()) screen("emotesScreen");
+    } catch {
+      status.textContent = "Could not save this emote.";
+    }
+  });
+
+  window.PokedexEmotes = { equipped, render, resolve };
+  window.addEventListener("hashchange", offerImport);
+  offerImport();
+})();

@@ -13,10 +13,12 @@ const counterThreshold = 50;
 const counterStreak = 3;
 const counterChoiceStreak = 5;
 const counterResponseTime = 10_000;
-const counterExtraTime = 5_000;
+const counterExtraTime = 6_000;
 const counterMaxExtraAnswers = 3;
 const counterMaxStack = 5;
-const counterParalysisTime = 15_000;
+const counterStackGrace = 5_000;
+const counterParalysisBaseTime = 5_000;
+const counterParalysisPerAnswer = 5_000;
 const counterImmunityTime = 15_000;
 const counterRecoveryTime = 10_000;
 const counterCooldown = 15_000;
@@ -716,7 +718,7 @@ function openRaceQuestion(room, player, now) {
 }
 
 function scoreCounterAnswer(room, player, result, now) {
-  const { points, skipped, timedOut } = result;
+  const { points, timedOut } = result;
   const counter = player.counter;
   if (!counter) return points;
   const paralyzed = now < counter.paralyzedUntil;
@@ -731,7 +733,7 @@ function scoreCounterAnswer(room, player, result, now) {
   } else {
     const streak = counter.streak;
     counter.streak = 0;
-    if (points === 0 && !skipped && !timedOut && streak >= counter.requiredStreak &&
+    if (points === 0 && !timedOut && streak >= counter.requiredStreak &&
         !counter.incoming && !paralyzed && now >= counter.cooldownUntil) {
       sendCounterAttack(room, player, streak, now);
     }
@@ -746,7 +748,7 @@ function sendCounterAttack(room, player, streak, now) {
   for (const rival of racePlayers(room)) {
     const counter = rival.counter;
     if (rival === player || !counter || now < counter.immuneUntil || now < counter.paralyzedUntil ||
-        counter.incoming?.total >= counterMaxStack) continue;
+        now < counter.incoming?.stackAfter || counter.incoming?.total >= counterMaxStack) continue;
     const score = rival.hyper ? hyperDemon.balance(rival.hyper, now) : rival.score;
     if (score > highestScore) {
       highestScore = score;
@@ -765,9 +767,11 @@ function sendCounterAttack(room, player, streak, now) {
     incoming.total += added;
     incoming.remaining += added;
     incoming.deadline += counterExtraTime * added;
+    incoming.stackAfter = now + counterStackGrace;
   } else {
     target.counter.incoming = {
-      from: player.id, total: required, remaining: required, deadline: now + counterResponseTime + counterExtraTime * extra
+      from: player.id, total: required, remaining: required, deadline: now + counterResponseTime + counterExtraTime * extra,
+      stackAfter: now + counterStackGrace
     };
   }
   counter.cooldownUntil = now + counterCooldown;
@@ -780,7 +784,7 @@ function tickCounter(player, now) {
   let changed = false;
   if (counter.incoming && now >= counter.incoming.deadline) {
     const endedAt = counter.incoming.deadline;
-    counter.paralyzedUntil = endedAt + counterParalysisTime;
+    counter.paralyzedUntil = endedAt + counterParalysisBaseTime + counterParalysisPerAnswer * counter.incoming.remaining;
     counter.immuneUntil = Math.max(endedAt + counterImmunityTime, counter.paralyzedUntil + counterRecoveryTime);
     counter.incoming = undefined;
     counter.streak = 0;

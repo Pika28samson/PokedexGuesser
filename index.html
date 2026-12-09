@@ -359,11 +359,47 @@
 
     .menu-actions {
       display: grid;
-      grid-template-columns: 2fr 2fr 1fr 1fr;
+      grid-template-columns: 2fr 2fr 1fr 1fr 1fr;
       gap: 12px;
     }
 
     .menu-actions button { min-height: 68px; font-size: 1.1rem; }
+    .emote-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 132px), 1fr)); gap: 8px; }
+    .emote-slots { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 16px; }
+    .emote-slots button, .emote-card { min-width: 0; display: grid; justify-items: center; gap: 6px; overflow-wrap: anywhere; }
+    .emote-slots button[aria-pressed="true"] { border-color: var(--blue); background: var(--active-bg); }
+    .emote-card img, .emote-slots img { display: block; width: 100%; height: 66px; object-fit: contain; }
+    .emote-card button { padding: .4rem .55rem; }
+    .emote-card .emote-preview-button { display: grid; gap: 6px; width: 100%; border-color: transparent; }
+    #emotePreviewImage { display: block; width: 100%; max-height: 42vh; object-fit: contain; margin-block: 10px; }
+    #emotePreviewStatus:empty { display: none; }
+    .emote-editor-layout { display: grid; grid-template-columns: 1.15fr 1fr; gap: 12px; align-items: start; }
+    #emoteCanvasViewport { min-width: 0; max-height: min(55vh, 420px); overflow: auto; }
+    #emoteCanvas {
+      display: block;
+      width: min(calc(100% * var(--emote-zoom, 1)), calc(400px * var(--emote-zoom, 1)));
+      height: auto;
+      margin-inline: auto;
+      touch-action: none;
+      cursor: crosshair;
+    }
+    #emoteCanvas[data-pan="true"] { cursor: grab; }
+    #emoteCanvas[data-pan="true"]:active { cursor: grabbing; }
+    .emote-zoom-controls { margin-top: 0; }
+    .emote-tools { display: grid; gap: 10px; }
+    .emote-tools p:empty { display: none; }
+    #emotePenColour { width: 54px; height: 38px; padding: 4px; }
+    .emote-layer-list { display: grid; gap: 4px; }
+    .emote-layer-list button { text-align: left; overflow-wrap: anywhere; padding: .38rem .6rem; }
+    .emote-layer-list button[aria-pressed="true"] { border-color: var(--blue); background: var(--active-bg); }
+    #emoteShareQr { display: block; width: min(100%, 380px); height: auto; image-rendering: pixelated; margin: 10px auto; }
+    #emoteImportPreview { display: block; width: min(160px, 100%); margin: 10px auto; }
+    #emoteShareLink { min-height: 65px; width: 100%; overflow-wrap: anywhere; }
+    @media (max-width: 640px) {
+      .emote-editor-layout { grid-template-columns: 1fr; }
+      .emote-slots button { padding: .35rem; }
+      .emote-slots img { height: 45px; }
+    }
     .menu-actions .primary { background: var(--red); border-color: var(--red); }
     .offline-download { margin-top: 16px; }
     .offline-download p { color: var(--muted); margin: 8px 0 0; }
@@ -573,6 +609,29 @@
     .statbox.next-turn { border-color: var(--blue); border-style: dashed; }
     .statbox .player-state { color: var(--muted); margin: .2rem 0 0; }
     .statbox.active-turn .player-state, .statbox.next-turn .player-state { color: var(--active-ink); font-weight: 800; }
+    .statbox[data-counter-player] { position: relative; }
+    .statbox[data-counter-status="ready"] {
+      border-color: #d09b13;
+      box-shadow: inset 0 0 0 1px #d09b13, inset 0 0 18px rgb(255 193 28 / .4), 0 0 10px rgb(255 193 28 / .36);
+    }
+    .statbox[data-counter-status="incoming"] {
+      border-color: #f04460;
+      box-shadow: inset 0 0 0 1px #f04460, inset 0 0 18px rgb(239 35 65 / .42), 0 0 10px rgb(239 35 65 / .38);
+    }
+    .statbox[data-counter-status="paralyzed"] {
+      border-color: #509aff;
+      box-shadow: inset 0 0 16px rgb(43 118 255 / .3);
+    }
+    .counter-card-lightning {
+      display: none;
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      border-radius: inherit;
+      pointer-events: none;
+    }
+    .statbox[data-counter-status="paralyzed"] .counter-card-lightning { display: block; }
     .turn-status { font-weight: 800; color: var(--active-ink); margin: 0; overflow-wrap: anywhere; }
     .round-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 6px 14px; flex-wrap: wrap; margin-bottom: 10px; }
     .round-heading h2 { margin: 0; }
@@ -1432,6 +1491,7 @@
         <button id="playOnline" data-screen="onlineScreen">Play Online</button>
         <button data-screen="dexScreen">Pokédex</button>
         <button data-screen="scoresScreen">Best Score</button>
+        <button data-screen="emotesScreen">Emotes</button>
       </nav>
       <div class="offline-download hide" id="offlineDownload">
         <button type="button" class="ghost" id="offlineButton" aria-describedby="offlineStatus">Download for offline play</button>
@@ -1513,6 +1573,107 @@
       </div>
       <div class="grid" id="bestScores"></div>
     </section>
+
+    <section class="screen" id="emotesScreen">
+      <div class="topbar">
+        <h2>Emotes</h2>
+        <div class="pillbar">
+          <button type="button" class="primary" id="makeEmote">Make an emote</button>
+          <button type="button" class="ghost" data-screen="menuScreen">Back</button>
+        </div>
+      </div>
+      <p id="emoteEquipHint">Choose a slot, then equip an emote from your collection.</p>
+      <div id="emoteSlots" class="emote-slots" role="group" aria-label="Equipped emotes"></div>
+      <h3>Collection</h3>
+      <div id="emoteCollection" class="emote-grid"></div>
+      <p id="emoteStatus" role="status"></p>
+    </section>
+
+    <section class="screen" id="emoteEditorScreen">
+      <div class="topbar">
+        <h2>Emote maker</h2>
+        <div class="pillbar">
+          <button type="button" class="ghost hide" id="deleteSavedEmote">Delete emote</button>
+          <button type="button" class="primary" id="saveEmote">Save emote</button>
+          <button type="button" class="ghost" id="closeEmoteEditor">Back</button>
+        </div>
+      </div>
+      <div class="emote-editor-layout">
+        <div class="card emote-tools">
+          <label class="field">Emote name<input id="emoteName" maxlength="32" placeholder="My emote"></label>
+          <div class="pillbar emote-zoom-controls" role="group" aria-label="Canvas zoom">
+            <button type="button" id="emoteZoomOut" aria-label="Zoom out">−</button>
+            <button type="button" id="emoteZoomReset" aria-label="Reset zoom">100%</button>
+            <button type="button" id="emoteZoomIn" aria-label="Zoom in">+</button>
+            <button type="button" id="emotePan" aria-pressed="false">Pan</button>
+          </div>
+          <div id="emoteCanvasViewport">
+            <canvas id="emoteCanvas" width="256" height="200" aria-label="Emote drawing canvas"></canvas>
+          </div>
+          <div class="row" id="emotePenTools">
+            <label class="field">Pen colour<input id="emotePenColour" type="color" value="#232633"></label>
+            <label class="field">Pen size<input id="emotePenSize" type="range" min="1" max="36" value="6"></label>
+          </div>
+          <div id="emoteImageTools" class="hide">
+            <p>Drag the image to move it.</p>
+            <label class="field">Image scale<input id="emoteImageScale" type="range" min="10" max="300" value="100"></label>
+            <label class="field">Rotation<input id="emoteImageRotation" type="range" min="-180" max="180" value="0"></label>
+          </div>
+          <p id="emoteEditorStatus" role="status"></p>
+        </div>
+        <div class="card emote-tools">
+          <h3>Layers</h3>
+          <div class="pillbar">
+            <button type="button" id="addEmoteDrawing">Add drawing</button>
+            <button type="button" id="addEmoteImage">Upload image</button>
+            <input type="file" id="emoteImageFile" class="hide" accept="image/*" aria-label="Upload an image layer">
+          </div>
+          <div class="emote-layer-list" id="emoteLayers" role="group" aria-label="Emote layers"></div>
+          <div class="field">
+            <label for="emoteOpacity">Layer opacity <output id="emoteOpacityValue" aria-hidden="true">100%</output></label>
+            <input id="emoteOpacity" type="range" min="0" max="100" value="100">
+          </div>
+          <div class="pillbar">
+            <button type="button" id="raiseEmoteLayer">Move up</button>
+            <button type="button" id="lowerEmoteLayer">Move down</button>
+            <button type="button" id="deleteEmoteLayer">Delete layer</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <dialog class="stat-dialog" id="emotePreviewDialog" aria-labelledby="emotePreviewName">
+      <form method="dialog">
+        <div class="topbar"><h2 id="emotePreviewName"></h2><button type="submit" class="ghost">Close</button></div>
+        <img id="emotePreviewImage" alt="">
+        <div class="pillbar" id="emotePreviewActions"></div>
+        <p id="emotePreviewStatus" role="status"></p>
+      </form>
+    </dialog>
+
+    <dialog class="stat-dialog" id="emoteShareDialog">
+      <form method="dialog">
+        <div class="topbar"><h2>Share emote</h2><button type="submit" class="ghost">Close</button></div>
+        <label class="field">Share link<textarea id="emoteShareLink" readonly></textarea></label>
+        <button type="button" id="copyEmoteLink">Copy link</button>
+        <a id="downloadEmote" download>Download image</a>
+        <canvas id="emoteShareQr" aria-label="QR code for importing this emote"></canvas>
+        <p id="emoteShareStatus" role="status"></p>
+      </form>
+    </dialog>
+
+    <dialog class="stat-dialog" id="emoteImportDialog">
+      <form method="dialog">
+        <h2>Import emote</h2>
+        <img id="emoteImportPreview" alt="Shared emote">
+        <label class="field">Emote name<input id="emoteImportName" maxlength="32" value="Shared emote" required></label>
+        <div class="pillbar">
+          <button type="button" class="primary" id="importEmote">Save emote</button>
+          <button type="submit" class="ghost">Cancel</button>
+        </div>
+        <p id="emoteImportStatus" role="status"></p>
+      </form>
+    </dialog>
 
     <section class="screen" id="playersScreen">
       <div class="topbar">
@@ -3360,6 +3521,7 @@
       updatePokemonRain();
       window.scrollTo(0, 0);
       if (id === "scoresScreen") renderBestScores();
+      if (id === "emotesScreen") window.PokedexEmotes?.render();
       if (id === "modesScreen") $("leaderboardButton").classList.toggle("hide", !online && Number($("playerMode").value) === 1);
       if (id === "leaderboardScreen") renderLeaderboard();
       if (id === "dexScreen") renderDex();
@@ -4186,12 +4348,12 @@
         const status = eliminated ? "Eliminated" : active ? "Playing" : next ? "Up next" : locked ? "Guess locked" : "";
         const lives = !player.hyper && Number.isFinite(player.lives) ? `${player.lives} ${player.lives === 1 ? "life" : "lives"}` : "";
         const playerState = [lives, status].filter(Boolean).join(" · ");
-        return `<div class="statbox ${style}">
+        return `<div class="statbox ${style}"${player.counter ? ` data-counter-player="${index}"` : ""}>
           <span>${window.OnlineGame?.avatarMarkup(player) || ""}${escapeHtml(player.name)}</span>
           <strong${player.hyper ? ` data-survival-points="${index}"` : ""}>${player.score} pts</strong>
           ${player.hyper ? `<small class="survival-time" data-survival-time="${index}" role="timer" aria-label="Time elapsed">0:00</small>` : ""}
           ${player.hyper && !eliminated ? `<p class="player-state" data-survival-rate="${index}"></p>` : ""}
-          ${player.counter ? `<small class="counter-state" data-counter-player="${index}"></small>` : ""}
+          ${player.counter ? `<small class="counter-state"></small><canvas class="counter-card-lightning" aria-hidden="true"></canvas>` : ""}
           ${playerState ? `<p class="player-state">${playerState}</p>` : ""}
         </div>`;
       }).join("");
@@ -5812,10 +5974,11 @@
     });
   </script>
   <div class="emote-stream" id="emoteStream" aria-live="polite"></div>
-  <script src="./static/invite-qr.js"></script>
-  <script src="./static/online-room.js?v=35"></script>
+  <script src="./static/invite-qr.js?v=2"></script>
+  <script src="./static/emotes.js?v=5"></script>
+  <script src="./static/online-room.js?v=37"></script>
   <script src="./static/online-webrtc.js"></script>
   <script src="./static/online-doodle.js?v=9"></script>
-  <script src="./static/online.js?v=40"></script>
+  <script src="./static/online.js?v=42"></script>
 </body>
 </html>
