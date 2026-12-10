@@ -613,6 +613,8 @@
     .winner-crown { margin-inline-start: .3em; font-size: .85em; }
     .hud-player-name .winner-crown { position: relative; flex: none; margin: 0; font-size: .95rem; line-height: 1; }
     .crown-icon { display: inline-block; font-style: normal; }
+    .winner-crown[data-crown-effect="loss"] > .crown-icon { animation: none; filter: none; transform: none; }
+    .winner-crown[data-crown-effect="loss"]::after { content: none; }
     @media (prefers-reduced-motion: no-preference) {
       .winner-crown[data-crown-effect="gain"] > .crown-icon {
         animation: crown-gain 380ms ease-out var(--crown-effect-delay, 0ms);
@@ -3702,6 +3704,7 @@
     const crownChanges = new Map();
     const crownSparkDuration = 380;
     const crownFadeDuration = 240;
+    let crownGainTimer;
     let unfinishedResult;
     let selectedPokemon = null;
     let entryNamePattern;
@@ -3725,7 +3728,10 @@
     })[char]);
 
     function screen(id) {
-      if (id !== "gameScreen") crownChanges.clear();
+      if (id !== "gameScreen") {
+        crownChanges.clear();
+        clearTimeout(crownGainTimer);
+      }
       document.querySelectorAll(".screen").forEach(s => s.classList.remove("active"));
       $(id).classList.add("active");
       const online = window.OnlineGame?.active();
@@ -4570,20 +4576,34 @@
     }
 
     function updateHudCrowns(now) {
+      clearTimeout(crownGainTimer);
       if (game.players.length < 2) return;
       const leaders = hudLeaders(game.players, now);
       const seenAt = performance.now();
-      $("hud").querySelectorAll(".winner-crown").forEach((crown, index) => {
-        const playerKey = game.players[index].id ?? index;
+      const changes = game.players.map((player, index) => {
+        const playerKey = player.id ?? index;
         const leading = leaders[index];
         let change = crownChanges.get(playerKey);
         if (leading !== (change?.leading ?? false)) {
-          change = { leading, at: seenAt };
+          change = { leading, at: seenAt, gainAt: leading ? seenAt : -Infinity };
           crownChanges.set(playerKey, change);
         }
-        const elapsed = seenAt - (change?.at ?? -Infinity);
+        return { playerKey, change };
+      });
+      const fadeEndsAt = reducedMotion.matches ? -Infinity : Math.max(...changes.map(({ change }) =>
+        change && !change.leading ? change.at + crownFadeDuration : -Infinity));
+      let nextGainAt = Infinity;
+      $("hud").querySelectorAll(".winner-crown").forEach((crown, index) => {
+        const { playerKey, change } = changes[index];
+        const leading = leaders[index];
+        if (leading && seenAt < fadeEndsAt) {
+          // A new gain waits for the loss flash. An effect already playing stops.
+          change.gainAt = change.gainAt >= seenAt ? fadeEndsAt : -Infinity;
+        }
+        if (leading && change.gainAt > seenAt) nextGainAt = Math.min(nextGainAt, change.gainAt);
+        const elapsed = seenAt - ((leading ? change.gainAt : change?.at) ?? -Infinity);
         const fading = !leading && elapsed < crownFadeDuration && !reducedMotion.matches;
-        const effect = fading ? "loss" : leading && elapsed < crownSparkDuration ? "gain" : undefined;
+        const effect = fading ? "loss" : leading && elapsed >= 0 && elapsed < crownSparkDuration ? "gain" : undefined;
         crown.hidden = !leading && !fading;
         if (fading) crown.setAttribute("aria-hidden", "true");
         else crown.removeAttribute("aria-hidden");
@@ -4600,6 +4620,11 @@
           delete crown.dataset.crownEffect;
         }, crownFadeDuration - elapsed);
       });
+      if (Number.isFinite(nextGainAt)) {
+        crownGainTimer = setTimeout(() => {
+          if (game) updateHudCrowns(Date.now() - (game.hyperClockOffset ?? 0));
+        }, Math.max(1, Math.ceil(nextGainAt - seenAt)));
+      }
     }
 
     function renderHud(nextPlayer) {
