@@ -472,20 +472,17 @@
     notice.classList.toggle("hide", !message);
 
     const contenders = currentScreen() === "gameScreen" ? game?.players ?? [] : [];
-    const scores = contenders.map(player => player.departed || (player.hyper && player.lives === 0) ? -Infinity
-      : player.hyper ? Math.ceil(hyperDemon.balance(player.hyper, now)) : player.score);
-    const highScore = Math.max(...scores);
+    const leaders = hudLeaders(contenders, now);
     const canvases = [];
     counterFlights = [];
     for (const [index, box] of [...$("hud").querySelectorAll(".statbox")].entries()) {
       const player = contenders[index];
       const status = room?.race && player?.counter;
-      const leading = Number.isFinite(highScore) && scores[index] === highScore;
-      box.querySelector(".winner-crown").hidden = !leading || contenders.length < 2;
+      const leading = contenders.length >= 2 && Boolean(leaders[index]);
       delete box.dataset.attackTarget;
       if (!status) {
         delete box.dataset.counterStatus;
-        if (room && leading) box.dataset.playerGlow = "leader";
+        if (leading) box.dataset.playerGlow = "leader";
         else delete box.dataset.playerGlow;
         continue;
       }
