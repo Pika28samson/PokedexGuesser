@@ -3692,6 +3692,7 @@
     let modeSelectionScreen = "modesScreen";
     let game = null;
     const crownChanges = new Map();
+    let crownLossEndsAt = -Infinity;
     const crownSparkDuration = 380;
     const crownFadeDuration = 240;
     let unfinishedResult;
@@ -3717,7 +3718,10 @@
     })[char]);
 
     function screen(id) {
-      if (id !== "gameScreen") crownChanges.clear();
+      if (id !== "gameScreen") {
+        crownChanges.clear();
+        crownLossEndsAt = -Infinity;
+      }
       document.querySelectorAll(".screen").forEach(s => s.classList.remove("active"));
       $(id).classList.add("active");
       const online = window.OnlineGame?.active();
@@ -4565,17 +4569,24 @@
       if (game.players.length < 2) return;
       const leaders = hudLeaders(game.players, now);
       const seenAt = performance.now();
-      $("hud").querySelectorAll(".winner-crown").forEach((crown, index) => {
-        const playerKey = game.players[index].id ?? index;
+      const changes = game.players.map((player, index) => {
+        const playerKey = player.id ?? index;
         const leading = leaders[index];
         let change = crownChanges.get(playerKey);
         if (leading !== (change?.leading ?? false)) {
           change = { leading, at: seenAt };
           crownChanges.set(playerKey, change);
+          if (!leading) crownLossEndsAt = seenAt + crownFadeDuration;
         }
+        return { playerKey, change };
+      });
+      $("hud").querySelectorAll(".winner-crown").forEach((crown, index) => {
+        const { playerKey, change } = changes[index];
+        const leading = leaders[index];
         const elapsed = seenAt - (change?.at ?? -Infinity);
         const fading = !leading && elapsed < crownFadeDuration && !reducedMotion.matches;
-        const effect = fading ? "loss" : leading && elapsed < crownSparkDuration ? "gain" : undefined;
+        const sparkling = leading && change.at >= crownLossEndsAt && elapsed < crownSparkDuration;
+        const effect = fading ? "loss" : sparkling ? "gain" : undefined;
         crown.hidden = !leading && !fading;
         if (fading) crown.setAttribute("aria-hidden", "true");
         else crown.removeAttribute("aria-hidden");
