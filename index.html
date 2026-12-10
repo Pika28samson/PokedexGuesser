@@ -611,7 +611,35 @@
     .hud-player-name { display: flex; align-items: center; gap: 4px; }
     .hud-player-name > span { min-width: 0; overflow-wrap: anywhere; }
     .winner-crown { margin-inline-start: .3em; font-size: .85em; }
-    .hud-player-name .winner-crown { flex: none; margin: 0; font-size: .95rem; line-height: 1; }
+    .hud-player-name .winner-crown { position: relative; flex: none; margin: 0; font-size: .95rem; line-height: 1; }
+    @media (prefers-reduced-motion: no-preference) {
+      .winner-crown[data-crown-effect="gain"]::after {
+        content: "";
+        position: absolute;
+        inset-block-start: 0;
+        inset-inline-start: calc(100% + 4px);
+        width: 4px;
+        height: 4px;
+        background: #ffe591;
+        box-shadow: 0 0 4px #ffce42;
+        transform: rotate(45deg);
+        pointer-events: none;
+        animation: crown-spark 380ms ease-out var(--crown-effect-delay, 0ms) forwards;
+      }
+      .winner-crown[data-crown-effect="loss"] {
+        animation: crown-fade 240ms linear var(--crown-effect-delay, 0ms) forwards;
+      }
+      @keyframes crown-spark {
+        from { opacity: 1; }
+        to { opacity: 0; }
+      }
+      @keyframes crown-fade {
+        0% { opacity: 1; animation-timing-function: step-end; }
+        25% { opacity: 0; animation-timing-function: step-end; }
+        50% { opacity: 1; }
+        100% { opacity: 0; }
+      }
+    }
 
     .statbox strong { font-size: 1.28rem; }
     .statbox .survival-rate { margin-inline-start: .35rem; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -638,10 +666,9 @@
       border-color: #509aff;
       box-shadow: inset 0 0 16px rgb(43 118 255 / .3);
     }
-    [data-player-glow="leader"] { --player-glow: #e6af22; }
     [data-player-glow="ready"] { --player-glow: #399cff; }
     [data-player-glow="incoming"] { --player-glow: #f04460; }
-    :is(.statbox, .answer-row)[data-player-glow] {
+    .statbox[data-player-glow] {
       border-color: var(--player-glow);
       box-shadow: inset 0 0 0 1px var(--player-glow),
         inset 0 0 18px color-mix(in srgb, var(--player-glow) 40%, transparent),
@@ -3664,6 +3691,9 @@
     let selectedStats = ["hp"];
     let modeSelectionScreen = "modesScreen";
     let game = null;
+    const crownChanges = new Map();
+    const crownSparkDuration = 380;
+    const crownFadeDuration = 240;
     let unfinishedResult;
     let selectedPokemon = null;
     let entryNamePattern;
@@ -3687,6 +3717,7 @@
     })[char]);
 
     function screen(id) {
+      if (id !== "gameScreen") crownChanges.clear();
       document.querySelectorAll(".screen").forEach(s => s.classList.remove("active"));
       $(id).classList.add("active");
       const online = window.OnlineGame?.active();
@@ -4530,10 +4561,42 @@
       return scores.map(score => Number.isFinite(score) && score === highScore);
     }
 
+    function updateHudCrowns(now) {
+      if (game.players.length < 2) return;
+      const leaders = hudLeaders(game.players, now);
+      const seenAt = performance.now();
+      $("hud").querySelectorAll(".winner-crown").forEach((crown, index) => {
+        const playerKey = game.players[index].id ?? index;
+        const leading = leaders[index];
+        let change = crownChanges.get(playerKey);
+        if (leading !== (change?.leading ?? false)) {
+          change = { leading, at: seenAt };
+          crownChanges.set(playerKey, change);
+        }
+        const elapsed = seenAt - (change?.at ?? -Infinity);
+        const fading = !leading && elapsed < crownFadeDuration && !reducedMotion.matches;
+        const effect = fading ? "loss" : leading && elapsed < crownSparkDuration ? "gain" : undefined;
+        crown.hidden = !leading && !fading;
+        if (fading) crown.setAttribute("aria-hidden", "true");
+        else crown.removeAttribute("aria-hidden");
+        if (crown.dataset.crownEffect === effect) return;
+        if (!effect) {
+          delete crown.dataset.crownEffect;
+          return;
+        }
+        crown.style.setProperty("--crown-effect-delay", `-${elapsed}ms`);
+        crown.dataset.crownEffect = effect;
+        if (fading) setTimeout(() => {
+          if (crownChanges.get(playerKey) !== change) return;
+          crown.hidden = true;
+          delete crown.dataset.crownEffect;
+        }, crownFadeDuration - elapsed);
+      });
+    }
+
     function renderHud(nextPlayer) {
       const counterAttack = game.players.some(player => player.counter);
       const now = Date.now() - (game.hyperClockOffset ?? 0);
-      const leaders = hudLeaders(game.players, now);
       $("hud").innerHTML = game.players.map((player, index) => {
         const eliminated = player.lives === 0;
         const active = !eliminated && !game.awaitingNext && index === game.active;
@@ -4544,7 +4607,7 @@
         const lives = !player.hyper && Number.isFinite(player.lives) ? `${player.lives} ${player.lives === 1 ? "life" : "lives"}` : "";
         const playerState = counterAttack ? (active ? "Playing" : "") : [lives, status].filter(Boolean).join(" · ");
         return `<div class="statbox ${style}"${player.counter ? ` data-counter-player="${index}"` : ""}>
-          <div class="hud-player-name"><span>${window.OnlineGame?.avatarMarkup(player) || ""}${escapeHtml(player.name)}</span>${winnerCrown("Leading", game.players.length < 2 || !leaders[index])}</div>
+          <div class="hud-player-name"><span>${window.OnlineGame?.avatarMarkup(player) || ""}${escapeHtml(player.name)}</span>${winnerCrown("Leading", true)}</div>
           <strong${player.hyper ? ` data-survival-points="${index}"` : ""}>${player.score} pts</strong>
           ${player.hyper && !eliminated ? `<small class="survival-rate" data-survival-rate="${index}"></small>` : ""}
           ${player.counter ? `<canvas class="counter-card-lightning" aria-hidden="true"></canvas>` : ""}
@@ -4556,6 +4619,7 @@
     }
 
     function updateSurvivalHud(now = Date.now() - (game?.hyperClockOffset ?? 0)) {
+      if (game) updateHudCrowns(now);
       const player = game?.survivalTimerPlayer === undefined
         ? game?.players[game.active] ?? game?.players[0]
         : game.players.find(player => player.id === game.survivalTimerPlayer);
@@ -4570,10 +4634,6 @@
         const { survivalPoints, survivalRate } = element.dataset;
         const state = game.players[survivalPoints ?? survivalRate].hyper;
         element.textContent = survivalPoints !== undefined ? `${Math.ceil(hyperDemon.balance(state, now))} pts` : `-${hyperDemon.rate(state, now).toFixed(1)} pts/s`;
-      }
-      if (game.players.length > 1) {
-        const leaders = hudLeaders(game.players, now);
-        $("hud").querySelectorAll(".winner-crown").forEach((crown, index) => { crown.hidden = !leaders[index]; });
       }
     }
 
@@ -6196,6 +6256,6 @@
   <script src="./static/emotes.js?v=9"></script>
   <script src="./static/online-room.js?v=41"></script>
   <script src="./static/online-doodle.js?v=10"></script>
-  <script src="./static/online.js?v=55"></script>
+  <script src="./static/online.js?v=56"></script>
 </body>
 </html>

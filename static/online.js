@@ -472,18 +472,15 @@
     notice.classList.toggle("hide", !message);
 
     const contenders = currentScreen() === "gameScreen" ? game?.players ?? [] : [];
-    const leaders = hudLeaders(contenders, now);
     const canvases = [];
     counterFlights = [];
     for (const [index, box] of [...$("hud").querySelectorAll(".statbox")].entries()) {
       const player = contenders[index];
       const status = room?.race && player?.counter;
-      const leading = leaders[index];
       delete box.dataset.attackTarget;
       if (!status) {
         delete box.dataset.counterStatus;
-        if (room && leading) box.dataset.playerGlow = "leader";
-        else delete box.dataset.playerGlow;
+        delete box.dataset.playerGlow;
         continue;
       }
       const incoming = now < status.incoming?.deadline;
@@ -493,9 +490,7 @@
       const ready = !incoming && !paralyzed && !coolingDown && status.streak >= required;
       box.dataset.counterStatus = incoming ? "incoming" : paralyzed ? "paralyzed" : ready ? "ready" : "";
       const attackGlow = incoming ? "incoming" : ready ? "ready" : "";
-      const showLeader = leading && (!attackGlow || (!reducedMotion.matches && Math.floor(now / 1000) % 2 === 1));
-      if (showLeader) box.dataset.playerGlow = "leader";
-      else if (attackGlow) box.dataset.playerGlow = attackGlow;
+      if (attackGlow) box.dataset.playerGlow = attackGlow;
       else delete box.dataset.playerGlow;
       if (ready) {
         const target = Room.counterTarget(contenders, player, now);
@@ -1591,7 +1586,7 @@
     renderRecap(winners);
     renderSurvivalGraph(room.players);
     $("finalScores").innerHTML = players.map(player =>
-      `<div class="answer-row"${winners.includes(player) ? ' data-player-glow="leader"' : ""}><div class="result-line"><strong>${avatarMarkup(player)}${escapeHtml(player.name)}${winners.includes(player) ? `${winnerCrown("Winner")} · Winner` : ""}</strong>
+      `<div class="answer-row"><div class="result-line"><strong>${avatarMarkup(player)}${escapeHtml(player.name)}${winners.includes(player) ? `${winnerCrown("Winner")} · Winner` : ""}</strong>
         <span class="result-points">${player.score} pts</span></div>${player.hyper ? `<p class="result-message">${survivalSummary(player)}</p>` : ""}</div>`).join("");
     for (const id of ["playAgain", "anotherMode"]) $(id).classList.toggle("hide", !isHost());
     screen("gameOverScreen");
