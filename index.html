@@ -608,7 +608,10 @@
       text-transform: uppercase;
       letter-spacing: .04em;
     }
+    .hud-player-name { display: flex; align-items: center; gap: 4px; }
+    .hud-player-name > span { min-width: 0; overflow-wrap: anywhere; }
     .winner-crown { margin-inline-start: .3em; font-size: .85em; }
+    .hud-player-name .winner-crown { flex: none; margin: 0; font-size: .95rem; line-height: 1; }
 
     .statbox strong { font-size: 1.28rem; }
     .statbox .survival-rate { margin-inline-start: .35rem; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -1383,7 +1386,7 @@
         margin-bottom: 6px;
       }
       #gameScreen .statbox { flex: 0 0 150px; min-width: 0; padding: 4px 7px; }
-      #gameScreen .statbox > span { font-size: .68rem; overflow-wrap: anywhere; }
+      #gameScreen .hud-player-name > span { font-size: .68rem; }
       #gameScreen .statbox strong { font-size: .95rem; }
       #gameScreen .player-state, #gameScreen .survival-rate {
         font-size: .7rem;
@@ -4520,8 +4523,17 @@
       return `<small class="winner-crown" role="img" aria-label="${label}"${hidden ? " hidden" : ""}>👑</small>`;
     }
 
+    function hudLeaders(players, now) {
+      const scores = players.map(player => player.departed || (player.hyper && player.lives === 0) ? -Infinity
+        : player.hyper ? Math.ceil(hyperDemon.balance(player.hyper, now)) : player.score);
+      const highScore = Math.max(...scores);
+      return scores.map(score => Number.isFinite(score) && score === highScore);
+    }
+
     function renderHud(nextPlayer) {
       const counterAttack = game.players.some(player => player.counter);
+      const now = Date.now() - (game.hyperClockOffset ?? 0);
+      const leaders = hudLeaders(game.players, now);
       $("hud").innerHTML = game.players.map((player, index) => {
         const eliminated = player.lives === 0;
         const active = !eliminated && !game.awaitingNext && index === game.active;
@@ -4532,14 +4544,14 @@
         const lives = !player.hyper && Number.isFinite(player.lives) ? `${player.lives} ${player.lives === 1 ? "life" : "lives"}` : "";
         const playerState = counterAttack ? (active ? "Playing" : "") : [lives, status].filter(Boolean).join(" · ");
         return `<div class="statbox ${style}"${player.counter ? ` data-counter-player="${index}"` : ""}>
-          <span>${window.OnlineGame?.avatarMarkup(player) || ""}${escapeHtml(player.name)}${winnerCrown("Leading", true)}</span>
+          <div class="hud-player-name"><span>${window.OnlineGame?.avatarMarkup(player) || ""}${escapeHtml(player.name)}</span>${winnerCrown("Leading", game.players.length < 2 || !leaders[index])}</div>
           <strong${player.hyper ? ` data-survival-points="${index}"` : ""}>${player.score} pts</strong>
           ${player.hyper && !eliminated ? `<small class="survival-rate" data-survival-rate="${index}"></small>` : ""}
           ${player.counter ? `<canvas class="counter-card-lightning" aria-hidden="true"></canvas>` : ""}
           <p class="player-state round-player-state" title="${playerState}">${playerState}</p>
         </div>`;
       }).join("");
-      updateSurvivalHud();
+      updateSurvivalHud(now);
       window.OnlineGame?.updateCounterHud();
     }
 
@@ -4558,6 +4570,10 @@
         const { survivalPoints, survivalRate } = element.dataset;
         const state = game.players[survivalPoints ?? survivalRate].hyper;
         element.textContent = survivalPoints !== undefined ? `${Math.ceil(hyperDemon.balance(state, now))} pts` : `-${hyperDemon.rate(state, now).toFixed(1)} pts/s`;
+      }
+      if (game.players.length > 1) {
+        const leaders = hudLeaders(game.players, now);
+        $("hud").querySelectorAll(".winner-crown").forEach((crown, index) => { crown.hidden = !leaders[index]; });
       }
     }
 
@@ -4648,10 +4664,7 @@
           return finishOfflineRound();
         }
         renderHud();
-      } else {
-        updateSurvivalHud(now);
-        window.OnlineGame?.updateCounterHud();
-      }
+      } else updateSurvivalHud(now);
     }
 
     function activePlayers() {
@@ -6183,6 +6196,6 @@
   <script src="./static/emotes.js?v=9"></script>
   <script src="./static/online-room.js?v=41"></script>
   <script src="./static/online-doodle.js?v=10"></script>
-  <script src="./static/online.js?v=54"></script>
+  <script src="./static/online.js?v=55"></script>
 </body>
 </html>
