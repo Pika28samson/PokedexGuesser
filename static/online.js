@@ -36,6 +36,9 @@
   let counterFrame;
   let counterCanvases = [];
   let counterFlashUntil;
+  let counterFlights = [];
+  const counterPulseTime = 560;
+  const counterArrowFadeTime = 280;
   let lastLightningDraw = -Infinity;
   const isHost = () => Boolean(room && room.host === room.me);
   const canDoodle = () => room?.players.filter(player => !player.departed).length >= 3;
@@ -342,9 +345,11 @@
   }
 
   function counterFlashOpacity(remainingMs) {
+    if (remainingMs >= 5000) return 1;
     const elapsed = (5000 - remainingMs) / 1000;
-    const phase = elapsed * (.65 + .15 * elapsed);
-    return .4 + .6 * (.5 + .5 * Math.cos(2 * Math.PI * phase));
+    const growth = Math.log(5 / 1.6) / 5;
+    const phase = 1.6 * Math.expm1(growth * elapsed) / growth;
+    return .55 + .45 * (.5 + .5 * Math.cos(2 * Math.PI * phase));
   }
 
   function animateCounterEffects(time) {
@@ -358,7 +363,8 @@
       for (const canvas of counterCanvases) drawCounterLightning(canvas, time);
       lastLightningDraw = time;
     }
-    if (counterFlashUntil !== undefined || counterCanvases.length) {
+    if (counterFlights.length) drawCounterArrows();
+    if (counterFlashUntil !== undefined || counterCanvases.length || counterFlights.length) {
       counterFrame = requestAnimationFrame(animateCounterEffects);
     }
   }
@@ -369,7 +375,7 @@
     counterCanvases = state === "paralyzed" ? [$("counterLightning"), ...canvases] : canvases;
     counterFlashUntil = reducedMotion.matches ? undefined : flashUntil;
     if (counterFlashUntil === undefined) effect.style.opacity = "";
-    if (!reducedMotion.matches && (counterFlashUntil !== undefined || counterCanvases.length)) {
+    if (!reducedMotion.matches && (counterFlashUntil !== undefined || counterCanvases.length || counterFlights.length)) {
       counterFrame ??= requestAnimationFrame(animateCounterEffects);
     } else {
       if (counterFrame !== undefined) cancelAnimationFrame(counterFrame);
@@ -380,7 +386,56 @@
   }
 
   window.addEventListener("resize", updateCounterHud);
+  window.addEventListener("scroll", drawCounterArrows, { capture: true, passive: true });
   reducedMotion.addEventListener("change", updateCounterHud);
+
+  function drawCounterArrows() {
+    const hud = $("hud");
+    const viewport = hud.getBoundingClientRect();
+    const now = Date.now() - (game?.hyperClockOffset ?? 0);
+    counterFlights = counterFlights.filter(flight => now - flight.sentAt < counterPulseTime + counterArrowFadeTime);
+    const arrows = [...hud.querySelectorAll("[data-attack-target]")].map(source =>
+      ({ source, target: hud.children[Number(source.dataset.attackTarget)] }));
+    for (const { from, to, sentAt } of counterFlights) {
+      arrows.push({ source: hud.children[from], target: hud.children[to], elapsed: Math.max(0, now - sentAt) });
+    }
+    const paths = [];
+    for (const { source, target, elapsed } of arrows) {
+      if (!source || !target || !viewport.width || !viewport.height) continue;
+      const from = source.getBoundingClientRect();
+      const to = target.getBoundingClientRect();
+      const x1 = from.left + from.width / 2;
+      const x2 = to.left + to.width / 2;
+      if ([x1, x2].some(x => x < Math.max(0, viewport.left) || x > Math.min(innerWidth, viewport.right)) ||
+          Math.max(from.bottom, to.bottom) < 0 || Math.min(from.top, to.top) > innerHeight) continue;
+      let y1, y2, controlX, controlY;
+      if (Math.abs(from.top - to.top) < 8) {
+        const rise = Math.min(90, Math.max(28, Math.abs(x1 - x2) * .25));
+        y1 = from.top - 2;
+        y2 = to.top - 2;
+        controlX = (x1 + x2) / 2;
+        controlY = Math.min(from.top, to.top) - rise;
+      } else {
+        const down = from.top < to.top;
+        y1 = down ? from.bottom + 2 : from.top - 2;
+        y2 = down ? to.top - 2 : to.bottom + 2;
+        controlX = (x1 + x2) / 2 + (x1 <= x2 ? 35 : -35);
+        controlY = (y1 + y2) / 2;
+      }
+      const path = `M ${x1} ${y1} Q ${controlX} ${controlY} ${x2} ${y2}`;
+      const opacity = elapsed === undefined ? 1 : 1 - Math.max(0, elapsed - counterPulseTime) / counterArrowFadeTime;
+      paths.push(`<path d="${path}" opacity="${opacity}" marker-end="url(#counterArrowhead)"></path>`);
+      if (elapsed !== undefined && elapsed < counterPulseTime) {
+        const t = elapsed / counterPulseTime;
+        const point = (start, control, end) => (1 - t) ** 2 * start + 2 * (1 - t) * t * control + t ** 2 * end;
+        paths.push(`<circle class="counter-arrow-pulse" cx="${point(x1, controlX, x2)}" cy="${point(y1, controlY, y2)}" r="5"></circle>`);
+      }
+    }
+    const markup = paths.join("");
+    const group = $("counterArrowPaths");
+    if (group.innerHTML !== markup) group.innerHTML = markup;
+    $("counterArrows").classList.toggle("hide", !paths.length);
+  }
 
   function updateCounterHud() {
     const notice = $("counterNotice");
@@ -388,57 +443,77 @@
     const counter = me?.counter;
     const offset = game?.hyperClockOffset ?? 0;
     const now = Date.now() - offset;
-    const playerName = id => room.players.find(player => player.id === id)?.name ?? "a rival";
     const seconds = until => Math.ceil((until - now) / 1000);
     const incomingAttack = now < counter?.incoming?.deadline;
     const paralysis = now < counter?.paralyzedUntil;
+    const streak = $("counterStreak");
+    streak.classList.toggle("hide", !counter);
+    if (counter) {
+      const required = counter.requiredStreak ?? 3;
+      const coolingDown = now < counter.cooldownUntil;
+      const [state, label, value, suffix] = incomingAttack
+        ? ["blocked", "Blocked", counter.incoming.total - counter.incoming.remaining, `/${counter.incoming.total}`]
+        : paralysis ? ["paralyzed", "Paralazed", seconds(counter.paralyzedUntil), "s"]
+          : coolingDown ? ["cooldown", "Cooldown", seconds(counter.cooldownUntil), "s"]
+            : ["streak", "Streak", counter.streak, `/${required}`];
+      streak.dataset.state = state;
+      streak.children[0].textContent = `${label}: `;
+      streak.children[1].textContent = value;
+      streak.children[2].textContent = suffix;
+      streak.toggleAttribute("data-ready", state === "streak" && counter.streak >= required);
+    }
     let message = "";
     if (incomingAttack) {
       message = "Incoming attack.";
     } else if (paralysis) {
       message = "Paralyzed. Answers earn half points until the countdown ends.";
-    } else if (now < counter?.blockedUntil) {
-      message = "Attack blocked! Earn 10% more points for 15 seconds.";
     }
     if (notice.textContent !== message) notice.textContent = message;
     notice.classList.toggle("hide", !message);
-    notice.classList.toggle("visually-hidden", incomingAttack);
 
+    const contenders = currentScreen() === "gameScreen" ? game?.players ?? [] : [];
+    const scores = contenders.map(player => player.departed || (player.hyper && player.lives === 0) ? -Infinity
+      : player.hyper ? Math.ceil(hyperDemon.balance(player.hyper, now)) : player.score);
+    const highScore = Math.max(...scores);
     const canvases = [];
-    for (const box of $("hud").querySelectorAll("[data-counter-player]")) {
-      const player = room?.race && game?.players[box.dataset.counterPlayer];
-      const status = player?.counter;
+    counterFlights = [];
+    for (const [index, box] of [...$("hud").querySelectorAll(".statbox")].entries()) {
+      const player = contenders[index];
+      const status = room?.race && player?.counter;
+      const leading = Number.isFinite(highScore) && scores[index] === highScore;
+      box.querySelector(".winner-crown").hidden = !leading || contenders.length < 2;
+      delete box.dataset.attackTarget;
       if (!status) {
         delete box.dataset.counterStatus;
+        if (room && leading) box.dataset.playerGlow = "leader";
+        else delete box.dataset.playerGlow;
         continue;
       }
-      const element = box.querySelector(".counter-state");
       const incoming = now < status.incoming?.deadline;
       const paralyzed = now < status.paralyzedUntil;
       const coolingDown = now < status.cooldownUntil;
       const required = status.requiredStreak ?? 3;
       const ready = !incoming && !paralyzed && !coolingDown && status.streak >= required;
       box.dataset.counterStatus = incoming ? "incoming" : paralyzed ? "paralyzed" : ready ? "ready" : "";
+      const attackGlow = incoming ? "incoming" : ready ? "ready" : "";
+      const showLeader = leading && (!attackGlow || (!reducedMotion.matches && Math.floor(now / 1000) % 2 === 1));
+      if (showLeader) box.dataset.playerGlow = "leader";
+      else if (attackGlow) box.dataset.playerGlow = attackGlow;
+      else delete box.dataset.playerGlow;
+      if (ready) {
+        const target = Room.counterTarget(contenders, player, now);
+        if (target) box.dataset.attackTarget = contenders.indexOf(target);
+      }
       if (paralyzed) canvases.push(box.querySelector(".counter-card-lightning"));
-      const labels = [];
-      if (incoming) {
-        const remaining = status.incoming.remaining ?? 1;
-        labels.push(`${remaining} answer${remaining === 1 ? "" : "s"} to block · ${seconds(status.incoming.deadline)}s`);
+      if (!reducedMotion.matches && now - status.lastAttackAt < counterPulseTime + counterArrowFadeTime) {
+        const target = contenders.findIndex(rival => rival.id === status.lastTarget);
+        if (target >= 0) counterFlights.push({ from: index, to: target, sentAt: status.lastAttackAt });
       }
-      else if (paralyzed) labels.push(`Paralyzed · ${seconds(status.paralyzedUntil)}s`);
-      else if (now < status.blockedUntil) labels.push(`+10% points · ${seconds(status.blockedUntil)}s`);
-      else if (now < status.immuneUntil) labels.push(`Protected · ${seconds(status.immuneUntil)}s`);
-      if (coolingDown) labels.push(`Attacked ${playerName(status.lastTarget)} · cooldown ${seconds(status.cooldownUntil)}s`);
-      else if (!incoming && !paralyzed) {
-        labels.push(ready ? `Attack ready · streak ${status.streak}` : `Attack streak ${status.streak}/${required}`);
-      }
-      const label = labels.join(" · ");
-      if (element.textContent !== label) element.textContent = label;
-      element.dataset.threat = Boolean(incoming || paralyzed);
     }
-    const flashUntil = incomingAttack && counter.incoming.deadline - now <= 5000
+    const flashUntil = incomingAttack && counter.incoming.deadline - now < 5000
       ? counter.incoming.deadline + offset : undefined;
     setCounterEffects(incomingAttack ? "incoming" : paralysis ? "paralyzed" : "", flashUntil, canvases);
+    drawCounterArrows();
   }
 
   function disconnect(message, preserveSeat = false) {
@@ -493,9 +568,10 @@
     $("nextRound").disabled = loadingClue;
     $("doodlePanel").inert = loadingClue;
     const spam = state.race && state.settings?.modifiers?.includes("spam");
+    const survival = state.race && state.settings?.modifiers?.includes("hyper-demon");
     $("roundTimer").setAttribute("aria-label", spam ? "Spam Mode time remaining" : "Time remaining");
-    updateClock(spam ? state.race.matchSecondsLeft : state.doodle?.secondsLeft ?? state.secondsLeft);
-    if (!spam && room.settings?.turnSeconds === 0 && ["guessing", "picking", "drawing", "final-guess", "ranking"].includes(room.phase)) {
+    updateClock(survival ? undefined : spam ? state.race.matchSecondsLeft : state.doodle?.secondsLeft ?? state.secondsLeft);
+    if (!spam && !survival && room.settings?.turnSeconds === 0 && ["guessing", "picking", "drawing", "final-guess", "ranking"].includes(room.phase)) {
       $("roundTimer").textContent = "Untimed";
       $("roundTimer").classList.remove("hide");
     }
@@ -1327,7 +1403,8 @@
         showRoundMode(null);
         screen("gameScreen");
       }
-      game = { players: room.players, active: -1, awaitingNext: true, roundResults: [], hyperClockOffset: Date.now() - room.serverNow };
+      game = { players: room.players, active: -1, awaitingNext: true, roundResults: [],
+        hyperClockOffset: Date.now() - room.serverNow, survivalTimerPlayer: viewing };
       renderHud();
     } else {
       $("doodlePanel").classList.add("hide");
@@ -1436,6 +1513,7 @@
       roster: BASE_FORM_GUESS_MODES.has(room.mode) ? pokedex.filter(p => p.isDefault ?? p.id === p.speciesId) : pokedex,
       players: room.players.map(p => ({ ...p, lives: p.lives === null ? Infinity : p.lives })),
       hyperClockOffset: room.serverNow === undefined ? 0 : Date.now() - room.serverNow,
+      survivalTimerPlayer: room.race?.viewing,
       active: isQuestion ? room.players.findIndex(p => p.id === room.questions.active) : active,
       awaitingNext: isQuestion ? room.phase !== "guessing" : !canAnswer,
       onlineCanAnswer: canAnswer,
@@ -1502,8 +1580,7 @@
           ${result.lostLife ? '<span class="result-life">-1 life</span>' : ""}</div>
           ${result.skipped ? "<p>Skipped this round.</p>" : result.timedOut ? "<p>Time ran out.</p>" : room.mode === "shiny" ? `<p>Picked colour ${colourSwatch(safeColour(guess))}</p>`
             : `<p>Guess: ${escapeHtml(String(guessLabel))}</p>`}
-          ${result.paralyzed ? "<p>Paralysis halved the points for this answer.</p>" : ""}
-          ${result.counterBoosted ? "<p>Blocking an attack added 10% to this answer.</p>" : ""}</li>`;
+          ${result.paralyzed ? "<p>Paralysis halved the points for this answer.</p>" : ""}</li>`;
       }).join("")}</ul></div>`;
     $("feedback").classList.remove("hide");
   }
@@ -1517,7 +1594,7 @@
     renderRecap(winners);
     renderSurvivalGraph(room.players);
     $("finalScores").innerHTML = players.map(player =>
-      `<div class="answer-row"><div class="result-line"><strong>${avatarMarkup(player)}${escapeHtml(player.name)}${winners.includes(player) ? " · Winner" : ""}</strong>
+      `<div class="answer-row"${winners.includes(player) ? ' data-player-glow="leader"' : ""}><div class="result-line"><strong>${avatarMarkup(player)}${escapeHtml(player.name)}${winners.includes(player) ? `${winnerCrown("Winner")} · Winner` : ""}</strong>
         <span class="result-points">${player.score} pts</span></div>${player.hyper ? `<p class="result-message">${survivalSummary(player)}</p>` : ""}</div>`).join("");
     for (const id of ["playAgain", "anotherMode"]) $(id).classList.toggle("hide", !isHost());
     screen("gameOverScreen");
@@ -1660,7 +1737,7 @@
         return;
       }
       return action("setup", { lives: $("startingLives").valueAsNumber, rounds: $("roundLimit").disabled ? 0 : $("roundLimit").valueAsNumber,
-        turnSeconds: $("turnSeconds").valueAsNumber, marathonWeights: weights, modifiers: readMarathonModifiers(),
+        turnSeconds: $("turnSeconds").disabled ? 0 : $("turnSeconds").valueAsNumber, marathonWeights: weights, modifiers: readMarathonModifiers(),
         spamMinutes: $("spamMinutes").disabled ? undefined : $("spamMinutes").valueAsNumber, choices });
     },
     mode: (mode, stats) => action("mode", { mode, stats }),

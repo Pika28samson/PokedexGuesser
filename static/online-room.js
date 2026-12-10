@@ -13,7 +13,8 @@ const counterThreshold = 50;
 const counterStreak = 3;
 const counterChoiceStreak = 5;
 const counterResponseTime = 10_000;
-const counterExtraTime = 6_000;
+const counterExtraTime = 5_000;
+const counterBlockTimeBonus = 1_000;
 const counterMaxExtraAnswers = 3;
 const counterMaxStack = 5;
 const counterStackGrace = 5_000;
@@ -22,7 +23,6 @@ const counterParalysisPerAnswer = 5_000;
 const counterImmunityTime = 15_000;
 const counterRecoveryTime = 10_000;
 const counterCooldown = 15_000;
-const counterBoostTime = 15_000;
 const doodleModes = new Set(["draw-battle", "gartic"]);
 const doodlePhases = ["countdown", "preview", "picking", "drawing", "final-guess", "ranking", "reveal"];
 const inkColours = ["#222838", "#ffffff", "#e53d4f", "#f18a31", "#f4ce40", "#39a95c", "#288ce8", "#8450cd", "#ed72aa", "#845632"];
@@ -722,32 +722,35 @@ function scoreCounterAnswer(room, player, result, now) {
   const counter = player.counter;
   if (!counter) return points;
   const paralyzed = now < counter.paralyzedUntil;
-  const boosted = now < counter.blockedUntil;
   if (points >= counterThreshold) {
     counter.streak += 1;
-    if (counter.incoming && --counter.incoming.remaining === 0) {
-      counter.incoming = undefined;
-      counter.immuneUntil = now + counterImmunityTime;
-      counter.blockedUntil = now + counterBoostTime;
+    const incoming = counter.incoming;
+    if (incoming) {
+      incoming.remaining -= 1;
+      if (incoming.remaining === 0) {
+        counter.incoming = undefined;
+        counter.immuneUntil = now + counterImmunityTime;
+      } else {
+        incoming.deadline += counterBlockTimeBonus;
+      }
     }
   } else {
     const streak = counter.streak;
     counter.streak = 0;
-    if (points === 0 && !timedOut && streak >= counter.requiredStreak &&
+    if (!timedOut && streak >= counter.requiredStreak &&
         !counter.incoming && !paralyzed && now >= counter.cooldownUntil) {
       sendCounterAttack(room, player, streak, now);
     }
   }
-  if (paralyzed) return points / 2;
-  return boosted ? points + points / 10 : points;
+  return paralyzed ? points / 2 : points;
 }
 
-function sendCounterAttack(room, player, streak, now) {
+function counterTarget(players, attacker, now) {
   let target;
   let highestScore = -Infinity;
-  for (const rival of racePlayers(room)) {
+  for (const rival of players) {
     const counter = rival.counter;
-    if (rival === player || !counter || now < counter.immuneUntil || now < counter.paralyzedUntil ||
+    if (rival.id === attacker.id || rival.departed || rival.lives === 0 || !counter || now < counter.immuneUntil || now < counter.paralyzedUntil ||
         now < counter.incoming?.stackAfter || counter.incoming?.total >= counterMaxStack) continue;
     const score = rival.hyper ? hyperDemon.balance(rival.hyper, now) : rival.score;
     if (score > highestScore) {
@@ -755,6 +758,11 @@ function sendCounterAttack(room, player, streak, now) {
       target = rival;
     }
   }
+  return target;
+}
+
+function sendCounterAttack(room, player, streak, now) {
+  const target = counterTarget(room.players, player, now);
   if (!target) return;
   const counter = player.counter;
   const extra = Math.min(counterMaxExtraAnswers, Math.floor((streak - counter.requiredStreak) /
@@ -776,6 +784,7 @@ function sendCounterAttack(room, player, streak, now) {
   }
   counter.cooldownUntil = now + counterCooldown;
   counter.lastTarget = target.id;
+  counter.lastAttackAt = now;
 }
 
 function tickCounter(player, now) {
@@ -802,8 +811,7 @@ function completeRaceQuestion(room, player, result, now) {
   const points = scoreCounterAnswer(room, player, result, now);
   run.phase = "reveal";
   run.deadline = undefined;
-  run.result = { id: player.id, ...result, points, paralyzed: points < result.points || undefined,
-    counterBoosted: points > result.points || undefined };
+  run.result = { id: player.id, ...result, points, paralyzed: points < result.points || undefined };
   if (player.hyper && !result.skipped) player.hyper.rounds += 1;
   hyperDemon.adjust(player, now, points, result.points === 0);
   if (player.counter && !player.hyper) player.score = Math.round(player.score * 10) / 10;
@@ -979,7 +987,7 @@ function startGame(room) {
     member.run = individual && !member.departed ? { index: 0, phase: "preparing" } : undefined;
     member.counter = counterattack && !member.departed
       ? { streak: 0, requiredStreak: hasChoices(room, member) ? counterChoiceStreak : counterStreak,
-        immuneUntil: 0, paralyzedUntil: 0, cooldownUntil: 0, blockedUntil: 0 } : undefined;
+        immuneUntil: 0, paralyzedUntil: 0, cooldownUntil: 0 } : undefined;
     member.score = member.hyper?.balance ?? 0;
     member.lives = member.departed ? 0 : survival ? 1 : spam || (room.matchMode ?? room.mode) === "gartic" ? null : room.settings.lives || null;
   });
@@ -1047,7 +1055,7 @@ function act(room, player, body) {
       if (modifiers.includes("counterattack") && !individual) problem(400, "Counterattack requires Spam Mode or Hyper Demon.");
       const rounds = individual ? 0 : body.rounds;
       const lives = individual && !integer(body.lives) ? room.settings?.lives ?? 3 : body.lives;
-      const turnSeconds = spam ? room.settings?.turnSeconds ?? 60 : body.turnSeconds ?? 60;
+      const turnSeconds = individual ? 0 : body.turnSeconds ?? 60;
       if (!integer(lives) || !integer(rounds) || !integer(turnSeconds) || (turnSeconds !== 0 && turnSeconds < 5) || turnSeconds > 600) problem(400, "Enter valid settings. Turn time must be 0 for unlimited or 5 to 600 seconds.");
       const settings = { lives, rounds, turnSeconds, stats: room.stats };
       if (modifiers.includes("multiple-choice")) {
@@ -1178,7 +1186,7 @@ function act(room, player, body) {
   touch(room);
 }
 
-const api = { act, createRoom, doodleModes, expirePlayers, expireReservedSeats, garticMinimumPoints, inkColours, isAvatar, join, marathonModes, marathonOptions, maxMarathonFrequency, maxPlayers, maxStrokes,
+const api = { act, counterTarget, createRoom, doodleModes, expirePlayers, expireReservedSeats, garticMinimumPoints, inkColours, isAvatar, join, marathonModes, marathonOptions, maxMarathonFrequency, maxPlayers, maxStrokes,
   marathonWeight, nextDeadline, pickMarathonMode, playerName, problem, removePlayer, requirePhase, reserveSeat, resumeSeat, snapshot, tick };
 if (typeof module === "object" && module.exports) module.exports = api;
 else root.PokedexRooms = api;

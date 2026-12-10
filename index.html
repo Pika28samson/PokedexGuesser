@@ -303,9 +303,6 @@
     .setup-fields input:disabled { background: var(--inset); color: var(--muted); cursor: not-allowed; }
     .setup-fields .field:has(> input:disabled) label { opacity: .7; }
     #counterattackField { margin-top: 12px; }
-    #counterNotice { margin: 0 0 12px; }
-    .counter-state { display: block; margin-top: 4px; color: var(--muted); }
-    .counter-state[data-threat="true"] { color: var(--ink); font-weight: 700; }
     .counter-effect {
       display: none;
       position: fixed;
@@ -324,6 +321,9 @@
     }
     .counter-effect canvas { display: none; width: 100%; height: 100%; }
     .counter-effect[data-state="paralyzed"] canvas { display: block; }
+    .counter-arrows { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 8; pointer-events: none; overflow: hidden; }
+    #counterArrowPaths { fill: none; stroke: #58adff; stroke-width: 2.5; stroke-linecap: round; filter: drop-shadow(0 0 5px #328fff); }
+    .counter-arrow-pulse { fill: #eafaff; stroke: #60beff; stroke-width: 2; }
     #marathonSetup p { margin: 0 0 12px; }
     .marathon-tools { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
     #marathonWeights { grid-template-columns: repeat(auto-fit, minmax(min(100%, 235px), 1fr)); gap: 8px; }
@@ -608,9 +608,10 @@
       text-transform: uppercase;
       letter-spacing: .04em;
     }
+    .winner-crown { margin-inline-start: .3em; font-size: .85em; }
 
     .statbox strong { font-size: 1.28rem; }
-    .statbox .survival-time { margin-inline-start: .45rem; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .statbox .survival-rate { margin-inline-start: .35rem; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 
     .statbox.eliminated {
       background: var(--danger-bg);
@@ -630,17 +631,21 @@
     }
     .statbox.active-turn .player-state, .statbox.next-turn .player-state { color: var(--active-ink); font-weight: 800; }
     .statbox[data-counter-player] { position: relative; }
-    .statbox[data-counter-status="ready"] {
-      border-color: #d09b13;
-      box-shadow: inset 0 0 0 1px #d09b13, inset 0 0 18px rgb(255 193 28 / .4), 0 0 10px rgb(255 193 28 / .36);
-    }
-    .statbox[data-counter-status="incoming"] {
-      border-color: #f04460;
-      box-shadow: inset 0 0 0 1px #f04460, inset 0 0 18px rgb(239 35 65 / .42), 0 0 10px rgb(239 35 65 / .38);
-    }
-    .statbox[data-counter-status="paralyzed"] {
+    .statbox[data-counter-status="paralyzed"]:not([data-player-glow]) {
       border-color: #509aff;
       box-shadow: inset 0 0 16px rgb(43 118 255 / .3);
+    }
+    [data-player-glow="leader"] { --player-glow: #e6af22; }
+    [data-player-glow="ready"] { --player-glow: #399cff; }
+    [data-player-glow="incoming"] { --player-glow: #f04460; }
+    :is(.statbox, .answer-row)[data-player-glow] {
+      border-color: var(--player-glow);
+      box-shadow: inset 0 0 0 1px var(--player-glow),
+        inset 0 0 18px color-mix(in srgb, var(--player-glow) 40%, transparent),
+        0 0 10px color-mix(in srgb, var(--player-glow) 38%, transparent);
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .statbox { transition: border-color .28s ease-in-out, box-shadow .28s ease-in-out; }
     }
     .counter-card-lightning {
       display: none;
@@ -749,9 +754,27 @@
       --round-timer-size: clamp(1.65rem, 5vw, 2.35rem);
       --round-timer-padding: 4px;
     }
-    #roundTimer {
+    .round-clock {
       grid-area: 1 / 3;
-      justify-self: end;
+      min-width: 0;
+      display: flex;
+      justify-content: flex-end;
+      align-items: center;
+      gap: 5px;
+    }
+    #counterStreak {
+      min-width: 0;
+      text-align: right;
+      color: var(--ink);
+      font-size: clamp(.78rem, 2.5vw, 1.1rem);
+      font-variant-numeric: tabular-nums;
+      overflow-wrap: anywhere;
+    }
+    #counterStreak:is([data-state="streak"], [data-state="blocked"]) { color: var(--danger-ink); }
+    #counterStreak[data-state="paralyzed"] { color: var(--active-ink); }
+    #counterStreak[data-state="cooldown"] { color: var(--icon-shiny); }
+    #counterStreak[data-ready] > :nth-child(2) { color: var(--icon-shiny); }
+    #roundTimer {
       width: min(100%, 11rem);
       text-align: center;
       padding: var(--round-timer-padding) 12px;
@@ -1266,7 +1289,8 @@
       }
 
       .suggestions {
-        position: static;
+        position: relative;
+        top: auto;
         margin-top: 6px;
         max-height: min(240px, 48vh);
       }
@@ -1350,7 +1374,7 @@
       #gameScreen .phase-label { padding: 3px 6px; }
       #gameScreen { --round-timer-size: 1.35rem; --round-timer-padding: 3px; }
       #gameScreen #roundTimer { width: min(100%, 8ch); padding-inline: 4px; }
-      #gameScreen #counterNotice { padding: 5px 8px; margin-bottom: 6px; font-size: .8rem; }
+      #gameScreen #counterStreak:not(.hide) + #roundTimer { width: auto; flex: none; }
       #gameScreen .hud {
         display: flex;
         gap: 6px;
@@ -1361,7 +1385,7 @@
       #gameScreen .statbox { flex: 0 0 150px; min-width: 0; padding: 4px 7px; }
       #gameScreen .statbox > span { font-size: .68rem; overflow-wrap: anywhere; }
       #gameScreen .statbox strong { font-size: .95rem; }
-      #gameScreen .player-state, #gameScreen .counter-state, #gameScreen .survival-time {
+      #gameScreen .player-state, #gameScreen .survival-rate {
         font-size: .7rem;
         margin-block: 0;
       }
@@ -1609,6 +1633,14 @@
   <div class="pokemon-rain" id="pokemonRain" aria-hidden="true"></div>
   <div class="counter-effect" id="counterEffect" aria-hidden="true"><canvas id="counterLightning"></canvas></div>
   <main class="app">
+    <svg class="counter-arrows hide" id="counterArrows" aria-hidden="true">
+      <defs>
+        <marker id="counterArrowhead" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+          <path d="M0 0 L10 5 L0 10 Z" fill="#58adff"/>
+        </marker>
+      </defs>
+      <g id="counterArrowPaths"></g>
+    </svg>
     <header>
       <h1>Pokedex Guesser</h1>
       <div class="header-actions hide" id="headerActions">
@@ -1994,13 +2026,16 @@
       <div class="round-heading">
         <span class="round-mode hide" id="roundMode"><span class="mode-icon" aria-hidden="true"></span><span></span></span>
         <h2 id="roundTitle">Round</h2>
-        <strong class="hide" id="roundTimer" aria-label="Time remaining"></strong>
+        <div class="round-clock">
+          <strong class="hide" id="counterStreak"><span></span><span></span><span></span></strong>
+          <strong class="hide" id="roundTimer" aria-label="Time remaining"></strong>
+        </div>
         <div class="round-details">
           <span class="phase-label hide" id="onlinePhase"></span>
           <p class="turn-status" id="turnStatus" role="status"></p>
         </div>
       </div>
-      <p class="card hide" id="counterNotice" role="status"></p>
+      <p class="visually-hidden hide" id="counterNotice" role="status"></p>
       <div class="hud" id="hud"></div>
       <div class="field hide" id="spectatorControls">
         <label for="spectatorPlayer">Spectate a player</label>
@@ -4217,7 +4252,6 @@
       const spam = modifiers.includes("spam");
       const individual = spam || modifiers.includes("hyper-demon");
       const online = window.OnlineGame?.active();
-      const hideTurnTime = spam || !online;
       const counter = $("counterattack");
       counter.disabled = !online || !individual;
       if (counter.disabled) counter.checked = false;
@@ -4229,8 +4263,8 @@
       for (const id of ["startingLives", "roundLimit"]) $(id).disabled = individual;
       $("spamMinutesField").classList.toggle("hide", !spam);
       $("spamMinutes").disabled = !spam;
-      $("turnTimeField").classList.toggle("hide", hideTurnTime);
-      $("turnSeconds").disabled = hideTurnTime;
+      $("turnTimeField").classList.toggle("hide", !online);
+      $("turnSeconds").disabled = !online || individual;
     }
 
     function showMarathonSetup(kind, online, saved, players = 1, modifiers = [], spamMinutes, choiceSettings, members = []) {
@@ -4482,7 +4516,12 @@
       resetCompactGameScroll();
     }
 
+    function winnerCrown(label, hidden = false) {
+      return `<small class="winner-crown" role="img" aria-label="${label}"${hidden ? " hidden" : ""}>👑</small>`;
+    }
+
     function renderHud(nextPlayer) {
+      const counterAttack = game.players.some(player => player.counter);
       $("hud").innerHTML = game.players.map((player, index) => {
         const eliminated = player.lives === 0;
         const active = !eliminated && !game.awaitingNext && index === game.active;
@@ -4491,13 +4530,12 @@
         const style = eliminated ? "eliminated" : active ? "active-turn" : next ? "next-turn" : "";
         const status = eliminated ? "Eliminated" : active ? "Playing" : next ? "Up next" : locked ? "Guess locked" : "";
         const lives = !player.hyper && Number.isFinite(player.lives) ? `${player.lives} ${player.lives === 1 ? "life" : "lives"}` : "";
-        const playerState = [lives, status].filter(Boolean).join(" · ");
+        const playerState = counterAttack ? (active ? "Playing" : "") : [lives, status].filter(Boolean).join(" · ");
         return `<div class="statbox ${style}"${player.counter ? ` data-counter-player="${index}"` : ""}>
-          <span>${window.OnlineGame?.avatarMarkup(player) || ""}${escapeHtml(player.name)}</span>
+          <span>${window.OnlineGame?.avatarMarkup(player) || ""}${escapeHtml(player.name)}${winnerCrown("Leading", true)}</span>
           <strong${player.hyper ? ` data-survival-points="${index}"` : ""}>${player.score} pts</strong>
-          ${player.hyper ? `<small class="survival-time" data-survival-time="${index}" role="timer" aria-label="Time elapsed">0:00</small>` : ""}
-          ${player.hyper && !eliminated ? `<p class="player-state" data-survival-rate="${index}"></p>` : ""}
-          ${player.counter ? `<small class="counter-state"></small><canvas class="counter-card-lightning" aria-hidden="true"></canvas>` : ""}
+          ${player.hyper && !eliminated ? `<small class="survival-rate" data-survival-rate="${index}"></small>` : ""}
+          ${player.counter ? `<canvas class="counter-card-lightning" aria-hidden="true"></canvas>` : ""}
           <p class="player-state round-player-state" title="${playerState}">${playerState}</p>
         </div>`;
       }).join("");
@@ -4506,16 +4544,20 @@
     }
 
     function updateSurvivalHud(now = Date.now() - (game?.hyperClockOffset ?? 0)) {
-      if (!game?.players.some(player => player.hyper)) return;
-      for (const element of $("hud").querySelectorAll("[data-survival-points], [data-survival-rate], [data-survival-time]")) {
-        const { survivalPoints, survivalRate, survivalTime } = element.dataset;
-        const state = game.players[survivalPoints ?? survivalRate ?? survivalTime].hyper;
-        if (survivalTime !== undefined) {
-          const end = state.endedAt ?? now;
-          element.textContent = formatSurvivalTime(end - (state.startedAt ?? end));
-        } else {
-          element.textContent = survivalPoints !== undefined ? `${Math.ceil(hyperDemon.balance(state, now))} pts` : `−${hyperDemon.rate(state, now).toFixed(1)} pts/s`;
-        }
+      const player = game?.survivalTimerPlayer === undefined
+        ? game?.players[game.active] ?? game?.players[0]
+        : game.players.find(player => player.id === game.survivalTimerPlayer);
+      if (!player?.hyper) return;
+      const { startedAt, endedAt } = player.hyper;
+      const end = endedAt ?? now;
+      const timer = $("roundTimer");
+      timer.setAttribute("aria-label", "Time elapsed");
+      timer.textContent = formatSurvivalTime(end - (startedAt ?? end));
+      timer.classList.remove("hide");
+      for (const element of $("hud").querySelectorAll("[data-survival-points], [data-survival-rate]")) {
+        const { survivalPoints, survivalRate } = element.dataset;
+        const state = game.players[survivalPoints ?? survivalRate].hyper;
+        element.textContent = survivalPoints !== undefined ? `${Math.ceil(hyperDemon.balance(state, now))} pts` : `-${hyperDemon.rate(state, now).toFixed(1)} pts/s`;
       }
     }
 
@@ -4606,7 +4648,10 @@
           return finishOfflineRound();
         }
         renderHud();
-      } else updateSurvivalHud(now);
+      } else {
+        updateSurvivalHud(now);
+        window.OnlineGame?.updateCounterHud();
+      }
     }
 
     function activePlayers() {
@@ -5805,7 +5850,7 @@
             : "";
           const playerState = [label, lives].filter(Boolean).join(" · ");
           return `<div class="answer-row">
-            <div class="result-line"><strong>${escapeHtml(player.name)}</strong><span class="result-points">${player.score} pts</span></div>
+            <div class="result-line"><strong>${escapeHtml(player.name)}${player.winner ? winnerCrown(label) : ""}</strong><span class="result-points">${player.score} pts</span></div>
             ${player.hyper ? `<p class="result-message">${survivalSummary(player)}</p>` : ""}
             ${playerState ? `<p class="result-message">${playerState}</p>` : ""}
           </div>`;
@@ -6136,8 +6181,8 @@
   <script src="./static/invite-qr.js?v=2"></script>
   <script src="./static/online-webrtc.js"></script>
   <script src="./static/emotes.js?v=9"></script>
-  <script src="./static/online-room.js?v=37"></script>
+  <script src="./static/online-room.js?v=41"></script>
   <script src="./static/online-doodle.js?v=10"></script>
-  <script src="./static/online.js?v=50"></script>
+  <script src="./static/online.js?v=54"></script>
 </body>
 </html>
