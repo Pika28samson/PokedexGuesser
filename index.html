@@ -408,7 +408,7 @@
     .emote-layer-list button { text-align: left; overflow-wrap: anywhere; padding: .38rem .6rem; }
     .emote-layer-list button[aria-pressed="true"] { border-color: var(--blue); background: var(--active-bg); }
     #emoteShareQr { display: block; width: min(100%, 380px); height: auto; image-rendering: pixelated; margin: 10px auto; }
-    #emoteImportPreview { display: block; width: min(160px, 100%); margin: 10px auto; }
+    #emoteImportPreview { display: block; width: min(160px, 100%); max-height: 42dvh; object-fit: contain; margin: 10px auto; }
     #emoteShareLink { min-height: 65px; width: 100%; overflow-wrap: anywhere; }
     @media (max-width: 640px) {
       .emote-editor-layout { grid-template-columns: 1fr; }
@@ -423,6 +423,7 @@
     #onlineEntry, #playerSetup { max-width: 760px; }
     :is(#onlineEntry, #playerSetup, #gameSetup) > .primary { margin-top: 14px; }
     #onlineEntryStatus:empty { display: none; }
+    #lobbyProfileStatus:empty { display: none; }
     #onlineEntryStatus { margin: 8px 0 0; }
     #onlineStatus { padding: 8px 12px; margin: 0 0 10px; border-radius: 8px; background: var(--active-bg); color: var(--active-ink); overflow-wrap: anywhere; }
     .lobby-layout { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(235px, 1fr); align-items: start; gap: 14px; }
@@ -1793,9 +1794,10 @@
           <div class="field">
             <label for="lobbyName">Your name</label>
             <input id="lobbyName" maxlength="40" autocomplete="nickname" required>
+            <p class="setup-error" id="lobbyProfileStatus" role="status"></p>
           </div>
           <div class="pillbar">
-            <button type="button" class="primary hide" id="startOnline">Choose mode</button>
+            <button type="button" class="primary danger hide" id="startOnline">Start game</button>
           </div>
           <section class="avatar-editor" aria-labelledby="avatarTitle">
             <h3 id="avatarTitle">Draw your profile picture</h3>
@@ -1944,7 +1946,7 @@
           </div>
         </div>
         <div class="row player-names" id="playerNames"></div>
-        <button class="primary" type="submit">Choose mode</button>
+        <button class="primary danger" type="submit">Start game</button>
       </form>
     </section>
 
@@ -4543,7 +4545,6 @@
           if (game !== session) return;
           session.current = pokemon;
           if (session.kind === "pixel") session.pixelImage = await makePixelatedImage(pokemon);
-          if (session.flow === "classic") await loadImage(pokemon.sprite).catch(() => {});
         }
         if (session.choiceSettings && game === session) {
           session.answerChoices = await buildAnswerChoices(session, session.choiceSettings.count, session.roster);
@@ -4851,9 +4852,10 @@
     }
 
     function spriteCandidates(pokemon) {
-      const options = pokemon.stats
-        ? [pokemon.sprite, pokemon.smallSprite]
-        : [`${SPRITE_ROOT}other/official-artwork/${pokemon.id}.png`, pokemon.smallSprite];
+      const official = pokemon.sprite?.includes("/other/official-artwork/")
+        ? pokemon.sprite
+        : `${SPRITE_ROOT}other/official-artwork/${pokemon.id}.png`;
+      const options = [official, pokemon.sprite, pokemon.smallSprite];
       return [...new Set(options.filter(url => url && url !== PLACEHOLDER_SPRITE))];
     }
 
@@ -4871,24 +4873,21 @@
     }
 
     async function preferSavedSprites(groups) {
+      if (navigator.onLine) return groups;
       const ranked = await Promise.all(groups.map(async urls => ({ urls, saved: await cachedSpriteCount(urls) })));
       return ranked.sort((a, b) => b.saved - a.saved).map(group => group.urls);
     }
 
     async function prepareRoundPokemon(pokemon, kind) {
-      if (["shadow", "pixel", "section"].includes(kind)) {
-        const candidates = await preferSavedSprites(spriteCandidates(pokemon).map(url => [url]));
-        for (const [sprite] of candidates) {
-          const spriteImage = await loadImage(sprite).catch(() => null);
-          if (spriteImage) return { ...pokemon, sprite, spriteImage };
-        }
-        throw new Error("Could not load this Pokémon’s sprite.");
+      const needsSprite = ["shadow", "pixel", "section"].includes(kind);
+      const detail = needsSprite || kind === "number" ? pokemon : await hydratePokemon(pokemon);
+      const candidates = await preferSavedSprites(spriteCandidates(detail).map(url => [url]));
+      for (const [sprite] of candidates) {
+        const spriteImage = await loadImage(sprite).catch(() => null);
+        if (spriteImage) return { ...detail, sprite, spriteImage };
       }
-      const detail = kind === "number" ? pokemon : await hydratePokemon(pokemon);
-      const options = spriteCandidates(detail);
-      const sprites = await preferSavedSprites([...new Set([detail.sprite, ...options])]
-        .filter(url => url && url !== PLACEHOLDER_SPRITE).map(url => [url]));
-      return sprites.length ? { ...detail, sprite: sprites[0][0] } : detail;
+      if (needsSprite) throw new Error("Could not load this Pokémon's sprite.");
+      return { ...detail, sprite: PLACEHOLDER_SPRITE };
     }
 
     async function prepareQuizPokemon(roster, kind, choices) {
@@ -4923,10 +4922,11 @@
     }
 
     async function loadShinyArtwork(pokemon) {
-      if (shinyArtworkCache.has(pokemon.id)) return shinyArtworkCache.get(pokemon.id);
       // Keep each normal and shiny pair in the same artwork style.
       const pairs = spriteCandidates(pokemon).map(regular => [regular, shinySpriteUrl(regular)]).filter(pair => pair[1]);
+      const cached = shinyArtworkCache.get(pokemon.id);
       for (const [regular, shiny] of await preferSavedSprites(pairs)) {
+        if (cached?.regular === regular) return cached;
         try {
           const [regularImage, shinyImage] = await Promise.all([loadImage(regular), loadImage(shiny)]);
           const regularPixels = spritePixels(regularImage);
@@ -5261,13 +5261,16 @@
 
     async function chooseSectionRound() {
       const shuffled = pokedex.slice().sort(() => Math.random() - .5);
+      let fallback;
       for (const pokemon of shuffled.slice(0, 12)) {
         const detail = await prepareRoundPokemon(pokemon, "section").catch(() => null);
         if (!detail) continue;
+        fallback ??= detail;
         const section = await chooseVisibleSection(detail);
         if (section) return { pokemon: detail, section };
       }
-      return { pokemon: shuffled[0], section: await makeFallbackSection(shuffled[0]) };
+      const pokemon = fallback ?? { ...shuffled[0], sprite: PLACEHOLDER_SPRITE };
+      return { pokemon, section: makeFallbackSection(pokemon) };
     }
 
     function isBlankPixel(r, g, b, a) {
@@ -5305,10 +5308,10 @@
       return sectionCanvas.toDataURL("image/png");
     }
 
-    async function makeFallbackSection(pokemon) {
+    function makeFallbackSection(pokemon) {
       try {
-        const image = await loadImage(pokemon.smallSprite || pokemon.sprite);
-        const { canvas, ctx, size } = drawPokemonToCanvas(image);
+        if (!pokemon.spriteImage) return { x: 4, y: 4, blank: .19, image: PLACEHOLDER_SPRITE };
+        const { canvas, ctx, size } = drawPokemonToCanvas(pokemon.spriteImage);
         const crop = size * .28;
         const x = (size - crop) / 2;
         const y = (size - crop) / 2;
@@ -6338,9 +6341,9 @@
   <div class="emote-stream" id="emoteStream" aria-live="polite"></div>
   <script src="./static/invite-qr.js?v=2"></script>
   <script src="./static/online-webrtc.js"></script>
-  <script src="./static/emotes.js?v=9"></script>
+  <script src="./static/emotes.js?v=10"></script>
   <script src="./static/online-room.js?v=41"></script>
   <script src="./static/online-doodle.js?v=10"></script>
-  <script src="./static/online.js?v=56"></script>
+  <script src="./static/online.js?v=58"></script>
 </body>
 </html>

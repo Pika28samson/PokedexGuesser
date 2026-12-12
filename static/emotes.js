@@ -10,6 +10,7 @@
   const defaults = builtins.map(emote => emote.id);
   const storageKey = "pokedex-guesser-emotes-v1";
   const maxImageLength = 300_000;
+  const maxStandaloneLinkLength = 2_000;
   const legacyFrame = { left: 42, top: 62, width: 172, height: 138 };
   const editor = $("emoteCanvas");
   const viewport = $("emoteCanvasViewport");
@@ -469,26 +470,39 @@
 
   function encodeImage(source, limit = 48_000, preserveSize = false) {
     const output = canvas(source.width, source.height);
+    let scale = 1;
     while (output.width > 0 && output.height > 0) {
       output.getContext("2d").drawImage(source, 0, 0, output.width, output.height);
       for (const quality of [.9, .72, .52]) {
         const src = output.toDataURL("image/webp", quality);
         if (src.length <= limit && safePicture(src)) return src;
       }
-      if (preserveSize) break;
-      output.width = Math.floor(output.width * .8);
-      output.height = Math.floor(output.height * .8);
+      if (preserveSize || (output.width === 1 && output.height === 1)) break;
+      scale *= .8;
+      output.width = Math.max(1, Math.round(source.width * scale));
+      output.height = Math.max(1, Math.round(source.height * scale));
     }
     throw new Error("The image could not be saved.");
   }
 
-  function shareUrl(src) {
+  async function shareUrl(src) {
     const url = new URL(location.pathname, location.href);
+    const imageBudget = maxStandaloneLinkLength - url.href.length - "#emote=w".length;
+    if (src.length > imageBudget) src = encodeImage(await loadPicture(src), imageBudget);
     const separator = src.indexOf(",");
     const format = src.startsWith("data:image/webp") ? "w" : "p";
     const payload = src.slice(separator + 1).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
     url.hash = `emote=${format}${payload}`;
     return url.href;
+  }
+
+  function completeStandaloneImage(src) {
+    const data = atob(src.slice(src.indexOf(",") + 1));
+    if (src.startsWith("data:image/png")) {
+      return data.endsWith("\x00\x00\x00\x00IEND\xae\x42\x60\x82");
+    }
+    const header = new DataView(Uint8Array.from(data.slice(0, 8), byte => byte.charCodeAt(0)).buffer);
+    return data.length === 8 + header.getUint32(4, true);
   }
 
   const transferLabel = "pokedex-emote-v1";
@@ -573,9 +587,10 @@
     $("emoteShareDialog").showModal();
     try {
       const src = await shareSource(emote);
+      const link = await shareUrl(src).catch(() => undefined);
       if (shareSession !== session) return;
-      standaloneLink = shareUrl(src);
-      $("copyStandaloneEmote").disabled = false;
+      standaloneLink = link;
+      $("copyStandaloneEmote").disabled = !link;
       const token = crypto.randomUUID().replaceAll("-", "");
       const service = window.PokedexPeer;
       const peer = await service.open(transferId(token));
@@ -665,7 +680,7 @@
         const format = match[1] === "w" ? "webp" : "png";
         src = `data:image/${format};base64,${payload.padEnd(Math.ceil(payload.length / 4) * 4, "=")}`;
       }
-      if (!safePicture(src)) throw new Error("Invalid emote data.");
+      if (!safePicture(src) || (!live && !completeStandaloneImage(src))) throw new Error("Invalid emote data.");
       await loadPicture(src);
       if (attempt !== importAttempt || !dialog.open) return;
       importArt = src;
@@ -678,7 +693,7 @@
     } catch (error) {
       if (attempt !== importAttempt || !dialog.open) return;
       status.textContent = live ? error.message + " If retrying fails, ask for the standalone link."
-        : "This emote link could not be opened.";
+        : "This emote link is incomplete or invalid. Ask the sender to copy it again or send the image.";
       if (live) $("retryEmoteImport").classList.remove("hide");
     }
   }

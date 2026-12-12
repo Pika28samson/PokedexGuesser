@@ -9,6 +9,9 @@
   let avatarBase;
   let pen;
   let pendingProfiles;
+  let avatarUpdateTimer;
+  let nameUpdateTimer;
+  let profileCheckpointTimer;
   const links = new Set();
   let authority;
   let guest;
@@ -71,6 +74,8 @@
   }
 
   function checkpointHost() {
+    clearTimeout(profileCheckpointTimer);
+    profileCheckpointTimer = undefined;
     if (authority && authority.room.phase !== "closed") saveRoomSession({ host: true, room: authority.room, savedAt: Date.now() });
   }
 
@@ -132,6 +137,7 @@
     pen = { id: event.pointerId, at, stroke };
     $("avatarUndo").disabled = true;
     drawStroke(at, at, stroke);
+    queueAvatarUpdate();
   });
   drawing.addEventListener("pointermove", event => {
     if (pen?.id !== event.pointerId) return;
@@ -139,6 +145,7 @@
     pen.stroke.points.push(at);
     drawStroke(pen.at, at, pen.stroke);
     pen.at = at;
+    queueAvatarUpdate();
   });
   for (const name of ["pointerup", "pointercancel", "lostpointercapture"]) {
     drawing.addEventListener(name, event => {
@@ -152,16 +159,68 @@
     avatarStrokes.pop();
     repaintDrawing();
     $("avatarUndo").disabled = !avatarStrokes.length;
+    queueAvatarUpdate();
   });
-  $("avatarClear").addEventListener("click", clearDrawing);
+  $("avatarClear").addEventListener("click", () => {
+    clearDrawing();
+    queueAvatarUpdate();
+  });
 
-  function profile() {
-    const name = $("lobbyName").value.trim() || room.players.find(player => player.id === room.me)?.name;
-    if (avatarBase && !avatarStrokes.length) return { name, avatar: avatarBase.src };
+  function profileAvatar() {
+    if (!avatarStrokes.length) return avatarBase?.src ?? null;
     const thumbnail = document.createElement("canvas");
     thumbnail.width = thumbnail.height = 64;
     thumbnail.getContext("2d").drawImage(drawing, 0, 0, 64, 64);
-    return { name, avatar: thumbnail.toDataURL("image/png") };
+    return thumbnail.toDataURL("image/png");
+  }
+
+  function profile() {
+    const name = $("lobbyName").value.trim() || room.players.find(player => player.id === room.me)?.name;
+    return { name, avatar: profileAvatar() };
+  }
+
+  function clearProfileUpdates() {
+    clearTimeout(nameUpdateTimer);
+    clearTimeout(avatarUpdateTimer);
+    nameUpdateTimer = avatarUpdateTimer = undefined;
+    $("lobbyProfileStatus").textContent = "";
+  }
+
+  function queueAvatarUpdate() {
+    if (room?.phase !== "lobby") return;
+    avatarUpdateTimer ??= setTimeout(() => {
+      avatarUpdateTimer = undefined;
+      sendProfileUpdate({ avatar: profileAvatar() });
+    }, 125);
+  }
+
+  function queueNameUpdate(event) {
+    $("lobbyProfileStatus").textContent = "";
+    if (event.isComposing) {
+      clearTimeout(nameUpdateTimer);
+      nameUpdateTimer = undefined;
+      return;
+    }
+    if (room?.phase !== "lobby") return;
+    nameUpdateTimer ??= setTimeout(() => {
+      nameUpdateTimer = undefined;
+      const name = $("lobbyName").value.trim();
+      if (name) sendProfileUpdate({ name });
+    }, 125);
+  }
+
+  function showProfileUpdateError(name, text) {
+    if (name === undefined || name === $("lobbyName").value.trim()) $("lobbyProfileStatus").textContent = text;
+  }
+
+  function sendProfileUpdate(changes) {
+    if (room?.phase !== "lobby") return;
+    try {
+      if (authority) saveProfileUpdate(authority.player, changes);
+      else guest.pipe.send({ type: "profile-update", changes });
+    } catch (error) {
+      showProfileUpdateError(changes.name, error.message);
+    }
   }
 
   function avatarMarkup(player) {
@@ -523,6 +582,9 @@
     updateClock();
     doodle.reset();
     clearProfileRequest();
+    clearProfileUpdates();
+    clearTimeout(profileCheckpointTimer);
+    profileCheckpointTimer = undefined;
     const previousPeer = signaller;
     guest = authority = signaller = undefined;
     cancelRequest("The room closed.");
@@ -548,6 +610,7 @@
     if (state.phase === "closed") return disconnect(isHost() ? "You closed the room." : "The host closed the room.");
     const joining = !room;
     const changed = shownPhase !== state.phase;
+    if (room?.phase === "lobby" && state.phase !== "lobby") clearProfileUpdates();
     const newRace = state.race && state.race.id !== room?.race?.id;
     room = state;
     shownPhase = state.phase;
@@ -611,6 +674,7 @@
       if (host && changed) $("roomInvite").open = false;
       $("roomPlayers").replaceChildren(...room.players.filter(player => !player.departed).map(player => {
         const line = document.createElement("li");
+        line.dataset.playerId = player.id;
         const role = player.id === room.host ? "Host" : "Player";
         line.innerHTML = `${avatarMarkup(player)}<strong>${escapeHtml(player.name)}</strong>
           <span class="room-player-role">${role}${player.id === room.me ? " · You" : ""}</span>`;
@@ -716,6 +780,47 @@
     failed.forEach(link => link.pipe.close());
     scheduleDeadline(current);
     scheduleSeatExpiry(current);
+  }
+
+  function receiveProfileUpdate(update) {
+    if (room?.phase !== "lobby" || !Number.isSafeInteger(update.revision) || update.revision <= room.revision) return;
+    const player = room.players.find(member => member.id === update.playerId && !member.departed);
+    if (!player) return;
+    const { name, avatar } = update;
+    const line = [...$("roomPlayers").children].find(item => item.dataset.playerId === player.id);
+    if (typeof name === "string") {
+      player.name = name;
+      if (line) {
+        line.querySelector("strong").textContent = name;
+        line.querySelector(".room-kick")?.setAttribute("aria-label", `Kick ${name}`);
+      }
+    }
+    if (avatar === null || Room.isAvatar(avatar)) {
+      player.avatar = avatar;
+      const image = line?.querySelector(".player-avatar");
+      if (avatar === null) image?.remove();
+      else if (image) image.src = avatar;
+      else line?.insertAdjacentHTML("afterbegin", avatarMarkup(player));
+    }
+    room.revision = update.revision;
+  }
+
+  function saveProfileUpdate(player, { name, avatar }) {
+    const current = authority.room;
+    if (current.phase !== "lobby" || player.departed) return;
+    const changedName = name !== undefined && name !== player.name;
+    const changedAvatar = avatar !== undefined && avatar !== player.avatar;
+    if (!changedName && !changedAvatar) return;
+    Room.act(current, player, { action: "name", name: changedName ? name : player.name, avatar });
+    const update = { type: "profile-update", revision: current.revision, playerId: player.id,
+      name: changedName ? player.name : undefined, avatar: changedAvatar ? player.avatar : undefined };
+    receiveProfileUpdate(update);
+    profileCheckpointTimer ??= setTimeout(checkpointHost, 250);
+    for (const link of [...links]) {
+      if (!link.member) continue;
+      try { link.pipe.send(update); }
+      catch { link.pipe.close(); }
+    }
   }
 
   function scheduleSeatExpiry(current) {
@@ -846,14 +951,13 @@
 
   function finishProfileRequest() {
     if (!pendingProfiles || pendingProfiles.peers.size) return;
-    const details = pendingProfiles.host;
     clearProfileRequest();
-    action("lock", details);
+    action("lock", profile());
   }
 
   function startWithProfiles() {
     if (!isHost() || room.phase !== "lobby" || pendingProfiles || sending || !$("onlineRename").reportValidity()) return;
-    const request = { id: ++requestId, peers: new Set([...links].filter(link => link.member)), host: profile() };
+    const request = { id: ++requestId, peers: new Set([...links].filter(link => link.member)) };
     pendingProfiles = request;
     $("startOnline").disabled = true;
     status("Saving everyone’s profile…");
@@ -893,8 +997,9 @@
         publish();
         status(`${link.member.name} joined.`);
       } else if (message.type === "profile" && pendingProfiles?.id === message.id && pendingProfiles.peers.has(link)) {
+        const request = pendingProfiles;
         try {
-          Room.act(authority.room, link.member, { action: "name", name: message.profile?.name, avatar: message.profile?.avatar });
+          saveProfileUpdate(link.member, { ...message.profile, name: Room.playerName(message.profile?.name) });
         } catch (error) {
           clearProfileRequest();
           const text = error.status ? error.message : "The profile could not be saved.";
@@ -902,8 +1007,15 @@
           link.pipe.send({ type: "profile-error", text });
           return;
         }
-        pendingProfiles.peers.delete(link);
+        if (pendingProfiles !== request) return;
+        request.peers.delete(link);
         finishProfileRequest();
+      } else if (message.type === "profile-update" && link.member) {
+        try { saveProfileUpdate(link.member, message.changes ?? {}); }
+        catch (error) {
+          link.pipe.send({ type: "profile-update-error", name: message.changes?.name,
+            text: error.status ? error.message : "The profile could not be updated." });
+        }
       } else if (message.type === "ink" && link.member) {
         if (message.payload?.action !== "ink") return;
         Room.act(authority.room, link.member, message.payload);
@@ -1074,6 +1186,10 @@
             catch { status("Could not send your profile."); }
           } else if (message.type === "profile-error" && room?.phase === "lobby") {
             status(message.text);
+          } else if (message.type === "profile-update" && seat) {
+            receiveProfileUpdate(message);
+          } else if (message.type === "profile-update-error" && room?.phase === "lobby") {
+            showProfileUpdateError(message.name, message.text);
           } else if (message.type === "ack" && pendingRequest?.id === message.id) {
             cancelRequest(undefined, message.result);
           } else if (message.type === "ink" && seat) {
@@ -1419,6 +1535,15 @@
     ) ? value : PLACEHOLDER_SPRITE;
   }
 
+  function addArtworkFallback(image) {
+    image.addEventListener("error", () => {
+      const source = image.getAttribute("src");
+      if (source === PLACEHOLDER_SPRITE) return;
+      const pixel = source.replace(/\/other\/official-artwork\/(?=\d+\.png$)/i, "/");
+      image.src = pixel === source ? PLACEHOLDER_SPRITE : pixel;
+    });
+  }
+
   function safeColour(value) {
     return typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value) ? value : "#808080";
   }
@@ -1455,6 +1580,7 @@
       $("prompt").innerHTML = `<div class="sprite-clue"><div class="sprite-stage${stage}">
         ${markedSprite(safeImage(clue.image), name || "Pokémon clue", null)}</div>
         ${title ? `<h2>${title}</h2>` : ""}</div>`;
+      if (NUMERIC_MODES.has(mode)) addArtworkFallback($("prompt").querySelector(".sprite-stage img"));
     }
   }
 
@@ -1579,6 +1705,7 @@
             : `<p>Guess: ${escapeHtml(String(guessLabel))}</p>`}
           ${result.paralyzed ? "<p>Paralysis halved the points for this answer.</p>" : ""}</li>`;
       }).join("")}</ul></div>`;
+    if (room.mode !== "shiny") addArtworkFallback($("feedback").querySelector(".answer-reveal img"));
     $("feedback").classList.remove("hide");
   }
 
@@ -1702,6 +1829,8 @@
     else try { guest.pipe.send({ type: "emote", emote }); } catch (error) { status(error.message); }
   });
   $("onlineRename").addEventListener("submit", event => event.preventDefault());
+  $("lobbyName").addEventListener("input", queueNameUpdate);
+  $("lobbyName").addEventListener("compositionend", queueNameUpdate);
   $("startOnline").addEventListener("click", startWithProfiles);
   $("leaveOnline").addEventListener("click", leave);
   $("leaveOnlineResult").addEventListener("click", leave);
