@@ -10,11 +10,12 @@
   const defaults = builtins.map(emote => emote.id);
   const storageKey = "pokedex-guesser-emotes-v1";
   const maxImageLength = 300_000;
-  const maxStandaloneLinkLength = 2_000;
   const legacyFrame = { left: 42, top: 62, width: 172, height: 138 };
   const editor = $("emoteCanvas");
   const viewport = $("emoteCanvasViewport");
   const context = editor.getContext("2d");
+  const cropPreview = $("emoteUploadCrop");
+  const cropFields = [...$("emoteCropFields").querySelectorAll("input")];
   let collection = [];
   let slots = [...defaults];
   let selectedSlot = 0;
@@ -26,7 +27,8 @@
   let pan = false;
   let importArt;
   let shareSession;
-  let standaloneLink;
+  let upload;
+  let uploadAttempt = 0;
   let importAttempt = 0;
   let importConnection;
   let erasing = false;
@@ -87,6 +89,15 @@
     collection = nextCollection;
     slots = nextSlots;
     return true;
+  }
+
+  function emoteName(name, fallback = "Shared emote") {
+    return typeof name === "string" ? name.trim().slice(0, 32) || fallback : fallback;
+  }
+
+  function saveImportedEmote(src, name, status) {
+    const emote = { id: crypto.randomUUID(), name, src, background: false };
+    return persist([...collection, emote], slots, status);
   }
 
   function button(label, action) {
@@ -485,26 +496,6 @@
     throw new Error("The image could not be saved.");
   }
 
-  async function shareUrl(src) {
-    const url = new URL(location.pathname, location.href);
-    const imageBudget = maxStandaloneLinkLength - url.href.length - "#emote=w".length;
-    if (src.length > imageBudget) src = encodeImage(await loadPicture(src), imageBudget);
-    const separator = src.indexOf(",");
-    const format = src.startsWith("data:image/webp") ? "w" : "p";
-    const payload = src.slice(separator + 1).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
-    url.hash = `emote=${format}${payload}`;
-    return url.href;
-  }
-
-  function completeStandaloneImage(src) {
-    const data = atob(src.slice(src.indexOf(",") + 1));
-    if (src.startsWith("data:image/png")) {
-      return data.endsWith("\x00\x00\x00\x00IEND\xae\x42\x60\x82");
-    }
-    const header = new DataView(Uint8Array.from(data.slice(0, 8), byte => byte.charCodeAt(0)).buffer);
-    return data.length === 8 + header.getUint32(4, true);
-  }
-
   const transferLabel = "pokedex-emote-v1";
   const transferId = token => `${transferLabel}-${token}`;
 
@@ -515,18 +506,21 @@
     previous?.peer?.destroy();
   }
 
+  function readImageDataUrl(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    });
+  }
+
   async function shareSource(emote) {
     if (safePicture(emote.src)) return emote.src;
     try {
       const response = await fetch(emote.src);
       if (!response.ok) throw new Error();
-      const blob = await response.blob();
-      const src = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
-        reader.onerror = reject;
-        reader.readAsDataURL(blob);
-      });
+      const src = await readImageDataUrl(await response.blob());
       if (safePicture(src)) return src;
     } catch { /* The browser can still package built-in images opened from local files. */ }
     return encodeImage(await loadPicture(emote.src), maxImageLength, true);
@@ -573,7 +567,6 @@
 
   async function share(emote) {
     closeShare();
-    standaloneLink = undefined;
     const status = $("emoteShareStatus");
     const session = {};
     shareSession = session;
@@ -581,16 +574,13 @@
     $("emoteShareQr").classList.add("hide");
     $("emoteShareLink").value = "";
     $("copyEmoteLink").disabled = true;
-    $("copyStandaloneEmote").disabled = true;
+    const name = emoteName(emote.name);
     $("downloadEmote").href = emote.src;
-    $("downloadEmote").download = emote.name + (emote.src.endsWith(".webp") || emote.src.startsWith("data:image/webp") ? ".webp" : ".png");
+    $("downloadEmote").download = name + (emote.src.endsWith(".webp") || emote.src.startsWith("data:image/webp") ? ".webp" : ".png");
     $("emoteShareDialog").showModal();
     try {
       const src = await shareSource(emote);
-      const link = await shareUrl(src).catch(() => undefined);
       if (shareSession !== session) return;
-      standaloneLink = link;
-      $("copyStandaloneEmote").disabled = !link;
       const token = crypto.randomUUID().replaceAll("-", "");
       const service = window.PokedexPeer;
       const peer = await service.open(transferId(token));
@@ -612,7 +602,7 @@
           open() {},
           message(message) {
             if (message.type !== "request-emote") return;
-            try { pipe.send({ type: "emote", name: emote.name, src }); }
+            try { pipe.send({ type: "emote", name, src }); }
             catch { pipe.close(); }
           },
           close() {}
@@ -632,8 +622,7 @@
       status.textContent = "Keep this page open until the other device receives the emote. The live link lasts 10 minutes.";
     } catch {
       if (shareSession !== session) return;
-      status.textContent = standaloneLink ? "Live sharing unavailable. You can copy the standalone link."
-        : "Could not prepare the emote. You can download the image.";
+      status.textContent = "Live sharing is unavailable. You can download the image to share it.";
     }
   }
 
@@ -657,46 +646,173 @@
   }
 
   async function offerImport() {
-    const match = location.hash.match(/^#emote=([wp])([A-Za-z0-9_-]+)$/);
     const live = location.hash.match(/^#share-emote=([0-9a-f]{32})$/);
-    if (!match && !live) return;
+    if (!live) return;
     const attempt = ++importAttempt;
     importConnection?.abort();
     importConnection = new AbortController();
     const status = $("emoteImportStatus");
+    const input = $("emoteImportName");
+    input.value = "";
+    input.disabled = true;
     $("emoteImportPreview").classList.add("hide");
     $("importEmote").disabled = true;
     $("retryEmoteImport").classList.add("hide");
     importArt = undefined;
-    status.textContent = live ? "Connecting to the sender…" : "Loading emote…";
+    status.textContent = "Connecting to the sender.";
     const dialog = $("emoteImportDialog");
     if (!dialog.open) dialog.showModal();
-    if (!live) history.replaceState(history.state, "", location.pathname + location.search);
     try {
-      let src, name;
-      if (live) ({ src, name } = await receiveLiveEmote(live[1], importConnection.signal));
-      else {
-        const payload = match[2].replaceAll("-", "+").replaceAll("_", "/");
-        const format = match[1] === "w" ? "webp" : "png";
-        src = `data:image/${format};base64,${payload.padEnd(Math.ceil(payload.length / 4) * 4, "=")}`;
-      }
-      if (!safePicture(src) || (!live && !completeStandaloneImage(src))) throw new Error("Invalid emote data.");
+      const { src, name } = await receiveLiveEmote(live[1], importConnection.signal);
       await loadPicture(src);
       if (attempt !== importAttempt || !dialog.open) return;
       importArt = src;
       $("emoteImportPreview").src = src;
       $("emoteImportPreview").classList.remove("hide");
-      $("emoteImportName").value = typeof name === "string" ? name.trim().slice(0, 32) || "Shared emote" : "Shared emote";
+      input.value = emoteName(name);
+      input.disabled = false;
       $("importEmote").disabled = false;
       status.textContent = "";
-      if (live) history.replaceState(history.state, "", location.pathname + location.search);
+      history.replaceState(history.state, "", location.pathname + location.search);
     } catch (error) {
       if (attempt !== importAttempt || !dialog.open) return;
-      status.textContent = live ? error.message + " If retrying fails, ask for the standalone link."
-        : "This emote link is incomplete or invalid. Ask the sender to copy it again or send the image.";
-      if (live) $("retryEmoteImport").classList.remove("hide");
+      status.textContent = error.message + " You can also ask the sender to send the image file.";
+      $("retryEmoteImport").classList.remove("hide");
     }
   }
+
+  function showCrop() {
+    const { image, crop } = upload;
+    const ink = cropPreview.getContext("2d");
+    const { width, height } = cropPreview;
+    const sx = width / image.width, sy = height / image.height;
+    const x = crop.x * sx, y = crop.y * sy, w = crop.width * sx, h = crop.height * sy;
+    ink.clearRect(0, 0, width, height);
+    ink.drawImage(image, 0, 0, width, height);
+    ink.fillStyle = "rgba(0, 0, 0, .55)";
+    ink.beginPath();
+    ink.rect(0, 0, width, height);
+    ink.rect(x, y, w, h);
+    ink.fill("evenodd");
+    ink.strokeStyle = "#fff";
+    ink.lineWidth = 2;
+    ink.strokeRect(x, y, w, h);
+    const limits = { x: image.width - 1, y: image.height - 1, width: image.width - crop.x, height: image.height - crop.y };
+    for (const field of cropFields) {
+      const key = field.dataset.crop;
+      field.max = limits[key];
+      field.value = crop[key];
+    }
+  }
+
+  function resetCrop() {
+    const { width, height } = upload.image;
+    upload.crop = { x: 0, y: 0, width, height };
+    showCrop();
+  }
+
+  function cropPoint(event) {
+    const box = cropPreview.getBoundingClientRect();
+    const { width, height } = upload.image;
+    return {
+      x: Math.round(Math.max(0, Math.min(1, (event.clientX - box.left) / box.width)) * width),
+      y: Math.round(Math.max(0, Math.min(1, (event.clientY - box.top) / box.height)) * height)
+    };
+  }
+
+  function dragCrop(event) {
+    const start = upload?.drag;
+    if (!start || start.id !== event.pointerId) return;
+    const end = cropPoint(event);
+    const width = Math.abs(end.x - start.x), height = Math.abs(end.y - start.y);
+    if (!width || !height) return;
+    upload.crop = { x: Math.min(start.x, end.x), y: Math.min(start.y, end.y), width, height };
+    showCrop();
+  }
+
+  function openUploadPicker() {
+    $("emoteStatus").textContent = "";
+    $("emoteUploadFile").click();
+  }
+
+  $("uploadEmote").addEventListener("click", openUploadPicker);
+  $("emoteUploadFile").addEventListener("change", async event => {
+    const file = event.target.files[0];
+    event.target.value = "";
+    if (!file) return;
+    const attempt = ++uploadAttempt;
+    const url = URL.createObjectURL(file);
+    try {
+      const [image, original] = await Promise.all([
+        loadPicture(url),
+        file.size <= maxImageLength * .75 && /^image\/(png|webp)$/.test(file.type) ? readImageDataUrl(file).catch(() => null) : null
+      ]);
+      if (attempt !== uploadAttempt || !$("emotesScreen").classList.contains("active")) return;
+      const fit = 480 / Math.max(image.width, image.height);
+      cropPreview.width = Math.max(1, Math.round(image.width * fit));
+      cropPreview.height = Math.max(1, Math.round(image.height * fit));
+      upload = { image, original: safePicture(original) ? original : undefined };
+      resetCrop();
+      $("emoteUploadName").value = emoteName(file.name.replace(/\.[^.]+$/, ""), "Uploaded emote");
+      $("emoteUploadStatus").textContent = "";
+      $("emoteUploadDialog").showModal();
+    } catch {
+      if (attempt === uploadAttempt) $("emoteStatus").textContent = "Could not open that image.";
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  });
+  cropPreview.addEventListener("pointerdown", event => {
+    if (!upload || upload.drag || event.button !== 0) return;
+    upload.drag = { ...cropPoint(event), id: event.pointerId };
+    cropPreview.setPointerCapture(event.pointerId);
+  });
+  cropPreview.addEventListener("pointermove", dragCrop);
+  cropPreview.addEventListener("pointerup", event => {
+    if (upload?.drag?.id !== event.pointerId) return;
+    dragCrop(event);
+    upload.drag = undefined;
+  });
+  for (const event of ["pointercancel", "lostpointercapture"]) {
+    cropPreview.addEventListener(event, ({ pointerId }) => { if (upload?.drag?.id === pointerId) upload.drag = undefined; });
+  }
+  for (const field of cropFields) {
+    field.addEventListener("change", () => {
+      if (!upload) return;
+      const { crop, image } = upload;
+      if (Number.isFinite(field.valueAsNumber)) {
+        crop[field.dataset.crop] = Math.max(Number(field.min), Math.min(Number(field.max), Math.round(field.valueAsNumber)));
+        crop.width = Math.min(crop.width, image.width - crop.x);
+        crop.height = Math.min(crop.height, image.height - crop.y);
+      }
+      showCrop();
+    });
+  }
+  $("resetEmoteCrop").addEventListener("click", resetCrop);
+  $("cancelEmoteUpload").addEventListener("click", () => $("emoteUploadDialog").close());
+  $("emoteUploadDialog").addEventListener("close", () => { if (!$("emoteUploadDialog").open) upload = undefined; });
+  $("emoteUploadForm").addEventListener("submit", event => {
+    event.preventDefault();
+    if (!upload) return;
+    const status = $("emoteUploadStatus");
+    try {
+      const { image, crop, original } = upload;
+      let src = original;
+      if (!src || crop.width !== image.width || crop.height !== image.height) {
+        const fit = Math.min(1, 512 / Math.max(crop.width, crop.height));
+        const art = canvas(Math.max(1, Math.round(crop.width * fit)), Math.max(1, Math.round(crop.height * fit)));
+        art.getContext("2d").drawImage(image, crop.x, crop.y, crop.width, crop.height, 0, 0, art.width, art.height);
+        const png = art.toDataURL("image/png");
+        src = safePicture(png) ? png : encodeImage(art, maxImageLength);
+      }
+      const name = emoteName($("emoteUploadName").value, "Uploaded emote");
+      if (!saveImportedEmote(src, name, status)) return;
+      $("emoteUploadDialog").close();
+      render();
+    } catch {
+      status.textContent = "Could not save this emote.";
+    }
+  });
 
   $("makeEmote").addEventListener("click", () => openEditor());
   $("undoEmote").addEventListener("click", () => {
@@ -768,14 +884,12 @@
     $("emoteShareLink").value = link;
     try {
       await navigator.clipboard.writeText(link);
-      $("emoteShareStatus").textContent = link === standaloneLink ? "Standalone link copied."
-        : "Live link copied. Keep this page open until the other device receives the emote.";
+      $("emoteShareStatus").textContent = "Live link copied. Keep this page open until the other device receives the emote.";
     } catch {
       $("emoteShareLink").select();
     }
   }
   $("copyEmoteLink").addEventListener("click", () => { if (shareSession?.link) copyShareLink(shareSession.link); });
-  $("copyStandaloneEmote").addEventListener("click", () => { if (standaloneLink) copyShareLink(standaloneLink); });
   window.addEventListener("pagehide", closeShare);
   $("retryEmoteImport").addEventListener("click", offerImport);
   $("emoteImportDialog").addEventListener("close", () => {
@@ -787,9 +901,7 @@
     const status = $("emoteImportStatus");
     if (!importArt || !$("emoteImportName").reportValidity()) return;
     try {
-      const emote = { id: crypto.randomUUID(), name: $("emoteImportName").value.trim() || "Shared emote",
-        src: importArt, background: false };
-      if (!persist([...collection, emote], slots, status)) return;
+      if (!saveImportedEmote(importArt, emoteName($("emoteImportName").value), status)) return;
       $("emoteImportDialog").close();
       if (!window.OnlineGame?.active()) screen("emotesScreen");
     } catch {

@@ -408,8 +408,22 @@
     .emote-layer-list button { text-align: left; overflow-wrap: anywhere; padding: .38rem .6rem; }
     .emote-layer-list button[aria-pressed="true"] { border-color: var(--blue); background: var(--active-bg); }
     #emoteShareQr { display: block; width: min(100%, 380px); height: auto; image-rendering: pixelated; margin: 10px auto; }
-    #emoteImportPreview { display: block; width: min(160px, 100%); max-height: 42dvh; object-fit: contain; margin: 10px auto; }
+    #emoteImportPreview { display: block; max-width: min(160px, 100%); max-height: 42dvh; object-fit: contain; margin: 10px auto; }
     #emoteShareLink { min-height: 65px; width: 100%; overflow-wrap: anywhere; }
+    #downloadEmote { display: inline-flex; align-items: center; padding: .72rem .9rem; border: 1px solid var(--primary-fill); border-radius: 8px; background: var(--primary-fill); color: white; font-weight: 700; text-decoration: none; }
+    #downloadEmote:hover, #downloadEmote:focus-visible { box-shadow: 0 4px 14px var(--focus-glow); }
+    #emoteUploadCrop {
+      display: block;
+      max-width: 100%;
+      max-height: min(42dvh, 320px);
+      margin: 8px auto;
+      touch-action: none;
+      cursor: crosshair;
+      background: conic-gradient(#d9dce2 25%, #f2f3f6 0 50%, #d9dce2 0 75%, #f2f3f6 0) 0 0 / 16px 16px;
+    }
+    #emoteCropFields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
+    #emoteCropHint { margin: 12px 0 0; color: var(--muted); }
+    #emoteUploadStatus:empty { display: none; }
     @media (max-width: 640px) {
       .emote-editor-layout { grid-template-columns: 1fr; }
       .emote-slots button { padding: .35rem; }
@@ -1828,6 +1842,8 @@
         <h2>Emotes</h2>
         <div class="pillbar">
           <button type="button" class="primary" id="makeEmote">Make an emote</button>
+          <button type="button" id="uploadEmote">Upload image</button>
+          <input type="file" class="hide" id="emoteUploadFile" accept="image/*" aria-label="Upload an emote image">
           <button type="button" class="ghost" data-screen="menuScreen">Back</button>
         </div>
       </div>
@@ -1901,13 +1917,38 @@
       </form>
     </dialog>
 
+    <dialog class="stat-dialog" id="emoteUploadDialog" aria-labelledby="emoteUploadTitle">
+      <form id="emoteUploadForm">
+        <h2 id="emoteUploadTitle">Upload an emote</h2>
+        <label class="field">Emote name<input id="emoteUploadName" maxlength="32" required></label>
+        <p id="emoteCropHint">Drag to select the area to keep.</p>
+        <canvas id="emoteUploadCrop" role="img" aria-label="Image crop preview" aria-describedby="emoteCropHint" tabindex="-1" autofocus></canvas>
+        <details>
+          <summary>Crop dimensions</summary>
+          <div id="emoteCropFields">
+            <label>Left<input type="number" min="0" step="1" data-crop="x"></label>
+            <label>Top<input type="number" min="0" step="1" data-crop="y"></label>
+            <label>Width<input type="number" min="1" step="1" data-crop="width"></label>
+            <label>Height<input type="number" min="1" step="1" data-crop="height"></label>
+          </div>
+        </details>
+        <div class="pillbar">
+          <button type="submit" class="primary">Save emote</button>
+          <button type="button" id="resetEmoteCrop">Reset crop</button>
+          <button type="button" class="ghost" id="cancelEmoteUpload">Cancel</button>
+        </div>
+        <p id="emoteUploadStatus" class="setup-error" role="status"></p>
+      </form>
+    </dialog>
+
     <dialog class="stat-dialog" id="emoteShareDialog">
       <form method="dialog">
         <div class="topbar"><h2>Share emote</h2><button type="submit" class="ghost">Close</button></div>
-        <label class="field">Share link<textarea id="emoteShareLink" readonly></textarea></label>
-        <button type="button" id="copyEmoteLink" disabled>Copy live link</button>
-        <button type="button" id="copyStandaloneEmote" disabled>Copy standalone link</button>
-        <a id="downloadEmote" download>Download image</a>
+        <div class="pillbar">
+          <a id="downloadEmote" download>Download image</a>
+          <button type="button" id="copyEmoteLink" disabled>Copy live link</button>
+        </div>
+        <label class="field">Live link<textarea id="emoteShareLink" readonly></textarea></label>
         <canvas id="emoteShareQr" aria-label="QR code for importing this emote"></canvas>
         <p id="emoteShareStatus" role="status"></p>
       </form>
@@ -1917,7 +1958,7 @@
       <form method="dialog">
         <h2>Import emote</h2>
         <img id="emoteImportPreview" alt="Shared emote">
-        <label class="field">Emote name<input id="emoteImportName" maxlength="32" value="Shared emote" required></label>
+        <label class="field">Emote name<input id="emoteImportName" maxlength="32" required></label>
         <div class="pillbar">
           <button type="button" class="primary" id="importEmote">Save emote</button>
           <button type="button" class="hide" id="retryEmoteImport">Retry connection</button>
@@ -6341,7 +6382,7 @@
   <div class="emote-stream" id="emoteStream" aria-live="polite"></div>
   <script src="./static/invite-qr.js?v=2"></script>
   <script src="./static/online-webrtc.js"></script>
-  <script src="./static/emotes.js?v=10"></script>
+  <script src="./static/emotes.js?v=15"></script>
   <script src="./static/online-room.js?v=41"></script>
   <script src="./static/online-doodle.js?v=10"></script>
   <script src="./static/online.js?v=58"></script>
