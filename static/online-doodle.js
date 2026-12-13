@@ -5,8 +5,38 @@
   const colourNames = ["Black", "White", "Red", "Orange", "Yellow", "Green", "Blue", "Purple", "Pink", "Brown"];
   const canvasMarkup = `<canvas class="doodle-canvas" width="640" height="400" aria-label="Pokémon drawing"></canvas>`;
 
+  function fillRegion(context, width, height, x, y, colour) {
+    const image = context.getImageData(0, 0, width, height);
+    const pixels = new Uint32Array(image.data.buffer, image.data.byteOffset, width * height);
+    const start = y * width + x;
+    const previous = pixels[start];
+    const rgb = Number.parseInt(colour.slice(1), 16);
+    const replacement = new Uint32Array(Uint8Array.of(rgb >>> 16, rgb >>> 8, rgb, 255).buffer)[0];
+    if (previous === replacement) return;
+    const background = previous === 0 || previous === 0xffffffff;
+    if (background && replacement === 0xffffffff) return;
+    const queue = new Uint32Array(pixels.length);
+    let tail = 0;
+    function enqueue(pixel) {
+      const current = pixels[pixel];
+      if (current !== previous && !(background && (current === 0 || current === 0xffffffff))) return;
+      pixels[pixel] = replacement;
+      queue[tail++] = pixel;
+    }
+    enqueue(start);
+    for (let head = 0; head < tail; head++) {
+      const pixel = queue[head];
+      const column = pixel % width;
+      if (column > 0) enqueue(pixel - 1);
+      if (column < width - 1) enqueue(pixel + 1);
+      if (pixel >= width) enqueue(pixel - width);
+      if (pixel < pixels.length - width) enqueue(pixel + width);
+    }
+    context.putImageData(image, 0, 0);
+  }
+
   function paint(canvas, strokes) {
-    const context = canvas.getContext("2d");
+    const context = canvas.getContext("2d", { willReadFrequently: true });
     if (strokes === null) {
       context.clearRect(0, 0, canvas.width, canvas.height);
       return;
@@ -14,13 +44,20 @@
     for (const [colour, size, x, y, xx, yy] of strokes) {
       const fromX = x * canvas.width / 1000;
       const fromY = y * canvas.height / 1000;
+      const ink = inkColours[colour] ?? colour;
+      // A zero-width drawing command fills the region at its first point.
+      if (size === 0) {
+        fillRegion(context, canvas.width, canvas.height,
+          Math.min(canvas.width - 1, Math.floor(fromX)), Math.min(canvas.height - 1, Math.floor(fromY)), ink);
+        continue;
+      }
       context.beginPath();
       if (x === xx && y === yy) {
-        context.fillStyle = inkColours[colour];
+        context.fillStyle = ink;
         context.arc(fromX, fromY, size / 2, 0, Math.PI * 2);
         context.fill();
       } else {
-        context.strokeStyle = inkColours[colour];
+        context.strokeStyle = ink;
         context.lineWidth = size;
         context.lineCap = "round";
         context.moveTo(fromX, fromY);
@@ -76,14 +113,27 @@
     function bindCanvas() {
       canvas.dataset.editable = "true";
       const undo = $("doodleUndo");
+      const fill = $("doodleFill");
+      const activeColour = $("doodleActiveColour");
+      const swatches = [...panel.querySelectorAll("[data-ink]")];
+      const picker = bindColourPicker($("doodleColourPicker"), hex => {
+        colour = hex;
+        activeColour.style.background = hex;
+        for (const swatch of swatches) swatch.setAttribute("aria-pressed", "false");
+      });
+      let filling = false;
+      fill.addEventListener("click", () => {
+        filling = !filling;
+        fill.setAttribute("aria-pressed", String(filling));
+      });
       const position = event => {
         const box = canvas.getBoundingClientRect();
         return [Math.round(1000 * clamp((event.clientX - box.left) / box.width, 0, 1)),
           Math.round(1000 * clamp((event.clientY - box.top) / box.height, 0, 1))];
       };
-      const add = (from, to) => {
+      const add = (from, to, width = size) => {
         if (strokes.length >= maxStrokes) return status("This canvas is full. Undo a stroke or clear it to keep drawing.");
-        const stroke = [colour, size, ...from, ...to];
+        const stroke = [colour, width, ...from, ...to];
         strokes.push(stroke);
         paint(canvas, [stroke]);
         batch.push(stroke);
@@ -94,9 +144,15 @@
         if (event.button !== 0 || pointer || submitting || state.doodle.ready.includes(state.me)) return;
         if (strokes.length >= maxStrokes) return status("This canvas is full. Undo a stroke or clear it to keep drawing.");
         const at = position(event);
+        brushStarts.push(strokes.length);
+        if (filling) {
+          add(at, at, 0);
+          flush();
+          undo.disabled = false;
+          return;
+        }
         canvas.setPointerCapture(event.pointerId);
         pointer = { id: event.pointerId, at };
-        brushStarts.push(strokes.length);
         undo.disabled = true;
         add(at, at);
       });
@@ -119,7 +175,9 @@
         const button = event.target.closest("[data-ink]");
         if (!button) return;
         colour = Number(button.dataset.ink);
-        for (const swatch of panel.querySelectorAll("[data-ink]")) swatch.setAttribute("aria-pressed", String(swatch === button));
+        picker.set(inkColours[colour]);
+        activeColour.style.background = inkColours[colour];
+        for (const swatch of swatches) swatch.setAttribute("aria-pressed", String(swatch === button));
       });
       panel.querySelector("#doodleSize").addEventListener("input", event => { size = event.target.valueAsNumber; });
       undo.addEventListener("click", () => {
@@ -152,9 +210,51 @@
       finally { if (view === current) submitting = false; }
     }
 
+    function guessFeed() {
+      return `<section class="doodle-guess-feed" aria-label="Guess chat">
+        <h4>Guess chat</h4><ul role="log" aria-label="Round guesses" tabindex="0"></ul>
+        <p>Guesses will appear here.</p></section>`;
+    }
+
+    function updateGuessFeed() {
+      const feed = panel.querySelector(".doodle-guess-feed");
+      if (!feed) return;
+      const list = feed.querySelector("ul");
+      const entries = state.doodle.guessLog ?? [];
+      const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 24;
+      while (list.firstElementChild && Number(list.firstElementChild.dataset.number) < (entries[0]?.number ?? Infinity)) {
+        list.firstElementChild.remove();
+      }
+      const latest = Number(list.lastElementChild?.dataset.number || 0);
+      for (const { number, player, text, correct } of entries) {
+        if (number <= latest) continue;
+        const row = document.createElement("li");
+        row.dataset.number = number;
+        row.classList.toggle("correct", correct);
+        const name = document.createElement("strong");
+        name.textContent = playerName(player);
+        const guess = document.createElement("span");
+        guess.textContent = text ?? "Guessed correctly!";
+        row.append(name, guess);
+        list.append(row);
+      }
+      feed.querySelector("p").hidden = entries.length > 0;
+      if (atBottom) list.scrollTop = list.scrollHeight;
+    }
+
     function showDrawing() {
       const { gartic, draw, guess } = permissions();
       const final = state.phase === "final-guess";
+      const readyDialog = draw && !gartic ? `<dialog class="stat-dialog" id="doodleReadyDialog" aria-labelledby="doodleReadyTitle">
+        <form method="dialog">
+          <h3 id="doodleReadyTitle">Submit your drawing?</h3>
+          <p>Your drawing will be locked for this round.</p>
+          <div class="pillbar">
+            <button value="cancel" class="ghost" autofocus>Keep drawing</button>
+            <button value="confirm" class="primary">Confirm ready</button>
+          </div>
+        </form>
+      </dialog>` : "";
       const guessForm = guess ? `<form class="doodle-guess">
           <div class="autocomplete"><input maxlength="80" autocomplete="off" autocapitalize="none" aria-label="Search Pokémon" placeholder="Search by Pokémon name or Pokédex number" required>
           <div class="suggestions"></div></div><button class="primary">${final ? "Submit final guess" : "Guess"}</button>
@@ -170,22 +270,45 @@
         ${draw ? `<div class="doodle-toolbar doodle-palette" aria-label="Drawing colours">${inkColours.map((ink, i) =>
           `<button class="doodle-ink" type="button" data-ink="${i}" style="background:${ink}" aria-label="${colourNames[i]}" aria-pressed="${i === colour}"></button>`).join("")}</div>
           <div class="doodle-toolbar"><label for="doodleSize">Brush size <input id="doodleSize" type="range" min="1" max="40" value="${size}"></label>
+          <button id="doodleFill" type="button" aria-pressed="false">Fill</button>
           <button id="doodleUndo" type="button" disabled>Undo</button>
-          <button id="doodleClear" type="button">Clear</button>${gartic ? "" : '<button class="primary" id="doodleReady" type="button">Ready</button>'}</div>` : ""}
-        ${final ? "" : guessForm}`;
+          <button id="doodleClear" type="button">Clear</button>${gartic ? "" : '<button class="primary" id="doodleReady" type="button" aria-haspopup="dialog">Ready</button>'}
+          <details class="doodle-custom-colour"><summary>Custom colour <span id="doodleActiveColour" class="colour-swatch" style="background:${inkColours[colour] ?? colour}" aria-hidden="true"></span></summary>
+            <div class="colour-picker" id="doodleColourPicker">
+              <div class="colour-plane" role="slider" tabindex="0" aria-label="Brush colour saturation and brightness" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                <span class="colour-cursor" aria-hidden="true"></span>
+              </div>
+              <input class="hue-slider" type="range" min="0" max="360" step="any" value="0" aria-label="Brush hue">
+              <div class="colour-value"><label for="doodleHex">Hex</label>
+                <input id="doodleHex" type="text" value="${inkColours[colour] ?? colour}" autocomplete="off" autocapitalize="characters" spellcheck="false">
+                <span class="colour-swatch" aria-hidden="true"></span>
+              </div>
+            </div>
+          </details></div>` : ""}
+        ${final ? "" : guessForm}${gartic ? guessFeed() : ""}${readyDialog}`;
       canvas = panel.querySelector("canvas");
       if (draw) {
         strokes = [...(state.doodle.ownStrokes || [])];
         paint(canvas, strokes);
         bindCanvas();
       }
-      $("doodleReady")?.addEventListener("click", async event => {
-        const button = event.currentTarget;
-        button.disabled = true;
-        flush();
-        if (!await send("ready-doodle")) button.disabled = false;
-      });
-      const form = panel.querySelector("form");
+      const ready = $("doodleReady");
+      if (ready) {
+        const dialog = $("doodleReadyDialog");
+        ready.addEventListener("click", () => {
+          if (pointer || submitting || dialog.open) return;
+          dialog.returnValue = "";
+          dialog.showModal();
+        });
+        dialog.addEventListener("close", async () => {
+          if (dialog.returnValue !== "confirm" || !ready.isConnected || state?.phase !== "drawing" ||
+              state.doodle.ready.includes(state.me)) return;
+          ready.disabled = true;
+          flush();
+          if (!await send("ready-doodle")) ready.disabled = false;
+        });
+      }
+      const form = panel.querySelector(".doodle-guess");
       if (form) bindGuess(form);
     }
 
@@ -339,7 +462,7 @@
     function showReveal() {
       const { gartic } = permissions();
       const ids = gartic ? [state.doodle.drawer] : state.doodle.gallery;
-      panel.innerHTML = `<h3>${escapeHtml(state.doodle.prompt)}</h3>${gartic ? "" : referenceArtwork()}
+      panel.innerHTML = `<h3>${escapeHtml(state.doodle.prompt)}</h3>${referenceArtwork()}
         ${ids.length ? `<div>${canvasMarkup}</div><div class="reveal-controls">
           <button type="button" id="previousDrawing" ${ids.length < 2 ? "hidden" : ""}>Previous</button>
           <output id="drawingCaption" aria-live="polite"></output>
@@ -349,7 +472,8 @@
         <ul class="answer-list result-list">${state.doodle.results.map(result => `<li class="answer-row"><div class="result-line">
           <strong>${escapeHtml(playerName(result.id))}</strong>${result.points ? `<span class="result-points">+${result.points} pts</span>` : ""}
           ${result.lostLife ? '<span class="result-life">−1 life</span>' : ""}${result.skipped ? '<span>Skipped</span>' : ""}</div></li>`).join("")}</ul>
-        ${isHost() ? `<button class="primary" id="doodleNext" type="button">${state.last ? "View results" : "Next round"}</button>` : ""}`;
+        ${isHost() ? `<button class="primary" id="doodleNext" type="button">${state.last ? "View results" : "Next round"}</button>` : ""}
+        ${gartic ? guessFeed() : ""}`;
       loadReference();
       if (ids.length) {
         const picture = panel.querySelector("canvas");
@@ -406,13 +530,19 @@
       if (["drawing", "final-guess"].includes(state.phase)) {
         const { draw, gartic } = permissions();
         if (gartic && !draw && canvas) {
-          liveStrokes = [...(state.doodle.drawings?.[state.doodle.drawer] || [])];
-          paint(canvas, null);
-          paint(canvas, liveStrokes);
+          const saved = state.doodle.drawings?.[state.doodle.drawer] ?? [];
+          if (saved.length !== liveStrokes.length || saved.some((stroke, index) =>
+            stroke.some((value, point) => value !== liveStrokes[index]?.[point]))) {
+            liveStrokes = [...saved];
+            paint(canvas, null);
+            paint(canvas, liveStrokes);
+          }
         }
         if (ready) {
           canvas?.removeAttribute("data-editable");
           for (const input of panel.querySelectorAll(".doodle-toolbar button, .doodle-toolbar input")) input.disabled = true;
+          const customColour = panel.querySelector(".doodle-custom-colour");
+          if (customColour) customColour.inert = true;
           $("doodleReady").textContent = "Ready";
         }
         updateGuessCount();
@@ -426,6 +556,7 @@
         $("turnStatus").textContent = { picking: "Choosing a Pokémon", countdown: "Preview starts in", preview: "Drawing starts in" }[state.phase] || "";
       }
       if (state.doodle.skipped && state.phase !== "reveal") $("turnStatus").textContent = "Round skipped";
+      updateGuessFeed();
     }
 
     function drawLive(message) {

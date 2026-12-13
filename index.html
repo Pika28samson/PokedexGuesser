@@ -883,6 +883,11 @@
     .doodle-toolbar label { display: inline-flex; align-items: center; gap: 6px; }
     .doodle-ink { width: 36px; height: 36px; min-height: 0; padding: 0; border: 2px solid var(--line); }
     .doodle-ink[aria-pressed="true"] { outline: 2px solid var(--blue); outline-offset: 2px; }
+    #doodleFill[aria-pressed="true"] { border-color: var(--blue); background: var(--active-bg); color: var(--active-ink); }
+    .doodle-custom-colour { flex: 1 0 100%; max-width: 400px; }
+    .doodle-custom-colour summary { width: fit-content; padding: 5px 0; cursor: pointer; font-weight: 700; }
+    .doodle-custom-colour summary .colour-swatch { display: inline-block; vertical-align: middle; margin-inline-start: 4px; }
+    .doodle-custom-colour .colour-picker { margin-top: 6px; }
     .doodle-canvas { display: block; width: 100%; max-width: 640px; height: auto; background: white; border: 1px solid var(--line); border-radius: 12px; }
     .doodle-canvas[data-editable="true"] { touch-action: none; cursor: crosshair; }
     .doodle-announcement { padding: 12px 14px; border: 1px solid var(--success-ink); border-radius: 10px; color: var(--success-ink); font-weight: 800; }
@@ -891,6 +896,14 @@
     .doodle-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 8px; }
     .doodle-guess { display: flex; flex-wrap: wrap; gap: 8px; }
     .doodle-guess .autocomplete { flex: 1 1 180px; }
+    .doodle-guess-feed { order: 2; width: min(100%, 640px); min-width: 0; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--field); }
+    .doodle-guess-feed h4 { margin: 0; }
+    .doodle-guess-feed p { color: var(--muted); font-size: .86rem; }
+    .doodle-guess-feed ul { list-style: none; max-height: min(26svh, 10rem); overflow-y: auto; overscroll-behavior: contain; margin: 5px 0 0; padding: 0; }
+    .doodle-guess-feed ul:empty { display: none; }
+    .doodle-guess-feed li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 1px 8px; padding: 4px 0; overflow-wrap: anywhere; }
+    .doodle-guess-feed li + li { border-top: 1px solid var(--line); }
+    .doodle-guess-feed li.correct { color: var(--success-ink); }
     .doodle-reference { display: flex; align-items: center; gap: 12px; }
     .doodle-reference img { width: calc(var(--clue-scale, 1) * clamp(80px, 20vw, 140px)); aspect-ratio: 1; object-fit: contain; }
     .doodle-preview { text-align: center; justify-items: center; }
@@ -1595,6 +1608,7 @@
       #gameScreen .doodle-panel:has(.doodle-palette) > h3 { grid-column: 1 / -1; }
       #gameScreen .doodle-panel:has(.doodle-palette) > .doodle-canvas { grid-column: 1; grid-row: span 2; }
       #gameScreen .doodle-panel:has(.doodle-palette) > .doodle-toolbar { grid-column: 2; }
+      #gameScreen .doodle-panel:has(.doodle-palette) > .doodle-guess-feed { grid-column: 1 / -1; }
       #gameScreen .doodle-panel:has(#submitRanks) > .doodle-toolbar, #gameScreen #doodleNext { order: -1; }
     }
     .round-mode {
@@ -5658,60 +5672,107 @@
       next.focus({ preventScroll: true });
     }
 
-    let shinySaturation = 0;
-    let shinyBrightness = 128 / 255;
-    function updateShinyPicker() {
-      const hue = Number($("shinyHue").value);
-      const colour = "#" + [5, 3, 1].map(offset => {
-        const sector = (offset + hue / 60) % 6;
-        const channel = shinyBrightness * (1 - shinySaturation * Math.max(0, Math.min(sector, 4 - sector, 1)));
-        return Math.round(255 * channel).toString(16).padStart(2, "0");
-      }).join("");
-      $("shinyGuess").value = colour.toUpperCase();
-      $("shinyGuess").removeAttribute("aria-invalid");
-      renderShinyPicker(colour);
-    }
+    function bindColourPicker(container, onChange = () => {}) {
+      const plane = container.querySelector(".colour-plane");
+      const cursor = container.querySelector(".colour-cursor");
+      const hue = container.querySelector(".hue-slider");
+      const hex = container.querySelector('input[type="text"]');
+      const preview = container.querySelector(".colour-swatch");
+      let saturation = 0, brightness = 0;
 
-    function renderShinyPicker(colour) {
-      const hue = Number($("shinyHue").value);
-      $("shinyPreview").style.background = colour;
-      for (const id of ["shinyPlane", "shinyHue"]) $(id).style.setProperty("--hue", hue);
-      $("shinyCursor").style.left = `${shinySaturation * 100}%`;
-      $("shinyCursor").style.top = `${(1 - shinyBrightness) * 100}%`;
-      const saturation = Math.round(shinySaturation * 100);
-      $("shinyPlane").setAttribute("aria-valuenow", saturation);
-      $("shinyPlane").setAttribute("aria-valuetext", `Saturation ${saturation}%, brightness ${Math.round(shinyBrightness * 100)}%. Use arrow keys to adjust.`);
+      function read() {
+        const value = hex.value.trim().replace(/^#/, "").toLowerCase();
+        if (/^[0-9a-f]{6}$/.test(value)) return "#" + value;
+        if (/^[0-9a-f]{3}$/.test(value)) return "#" + Array.from(value, digit => digit.repeat(2)).join("");
+        return null;
+      }
+
+      function render(colour) {
+        preview.style.background = colour;
+        plane.style.setProperty("--hue", hue.value);
+        hue.style.setProperty("--hue", hue.value);
+        cursor.style.left = saturation * 100 + "%";
+        cursor.style.top = (1 - brightness) * 100 + "%";
+        const percent = Math.round(saturation * 100);
+        plane.setAttribute("aria-valuenow", percent);
+        plane.setAttribute("aria-valuetext", "Saturation " + percent + "%, brightness " + Math.round(brightness * 100) + "%. Use arrow keys to adjust.");
+      }
+
+      function sync(colour) {
+        const [red, green, blue] = colour.slice(1).match(/../g).map(channel => parseInt(channel, 16) / 255);
+        const maximum = Math.max(red, green, blue);
+        const spread = maximum - Math.min(red, green, blue);
+        brightness = maximum;
+        saturation = maximum === 0 ? 0 : spread / maximum;
+        if (spread) {
+          const sector = maximum === red ? (green - blue) / spread
+            : maximum === green ? 2 + (blue - red) / spread : 4 + (red - green) / spread;
+          hue.value = (sector * 60 + 360) % 360;
+        }
+        render(colour);
+      }
+
+      function set(colour) {
+        hex.value = colour.toUpperCase();
+        hex.removeAttribute("aria-invalid");
+        hue.value = 0;
+        sync(colour);
+      }
+
+      function update() {
+        const colour = "#" + [5, 3, 1].map(offset => {
+          const sector = (offset + Number(hue.value) / 60) % 6;
+          const channel = brightness * (1 - saturation * Math.max(0, Math.min(sector, 4 - sector, 1)));
+          return Math.round(255 * channel).toString(16).padStart(2, "0");
+        }).join("");
+        hex.value = colour.toUpperCase();
+        hex.removeAttribute("aria-invalid");
+        render(colour);
+        onChange(colour);
+      }
+
+      function move(event) {
+        const rect = plane.getBoundingClientRect();
+        saturation = clamp((event.clientX - rect.left) / rect.width, 0, 1);
+        brightness = 1 - clamp((event.clientY - rect.top) / rect.height, 0, 1);
+        update();
+      }
+
+      hex.addEventListener("input", () => {
+        hex.removeAttribute("aria-invalid");
+        const colour = read();
+        if (!colour) return;
+        sync(colour);
+        onChange(colour);
+      });
+      hue.addEventListener("input", update);
+      plane.addEventListener("pointerdown", event => {
+        if (event.button !== 0 || !event.isPrimary) return;
+        plane.setPointerCapture(event.pointerId);
+        move(event);
+      });
+      plane.addEventListener("pointermove", event => {
+        if (plane.hasPointerCapture(event.pointerId)) move(event);
+      });
+      plane.addEventListener("keydown", event => {
+        const offsets = { ArrowLeft: [-.01, 0], ArrowRight: [.01, 0], ArrowDown: [0, -.01], ArrowUp: [0, .01] };
+        const offset = offsets[event.key];
+        if (!offset) return;
+        event.preventDefault();
+        saturation = clamp(saturation + offset[0], 0, 1);
+        brightness = clamp(brightness + offset[1], 0, 1);
+        update();
+      });
+      set(read() || "#808080");
+      return { read, set };
     }
 
     function resetShinyPicker() {
-      shinySaturation = 0;
-      shinyBrightness = 128 / 255;
-      $("shinyHue").value = 0;
-      updateShinyPicker();
+      shinyPicker.set("#808080");
     }
 
     function readShinyGuess() {
-      const hex = $("shinyGuess").value.trim().replace(/^#/, "").toLowerCase();
-      if (/^[0-9a-f]{6}$/.test(hex)) return `#${hex}`;
-      if (/^[0-9a-f]{3}$/.test(hex)) return `#${Array.from(hex, digit => digit.repeat(2)).join("")}`;
-      return null;
-    }
-
-    function syncShinyHexInput() {
-      $("shinyGuess").removeAttribute("aria-invalid");
-      const colour = readShinyGuess();
-      if (!colour) return;
-      const [red, green, blue] = colour.slice(1).match(/../g).map(channel => parseInt(channel, 16) / 255);
-      const maximum = Math.max(red, green, blue);
-      const spread = maximum - Math.min(red, green, blue);
-      shinyBrightness = maximum;
-      shinySaturation = maximum === 0 ? 0 : spread / maximum;
-      if (spread) {
-        const sector = maximum === red ? (green - blue) / spread
-          : maximum === green ? 2 + (blue - red) / spread : 4 + (red - green) / spread;
-        $("shinyHue").value = (sector * 60 + 360) % 360;
-      }
-      renderShinyPicker(colour);
+      return shinyPicker.read();
     }
 
     function invalidShinyGuess() {
@@ -5719,13 +5780,6 @@
       input.setAttribute("aria-invalid", "true");
       input.focus();
       return badInput("Enter a valid hex colour, such as #A7983D or #FC0.");
-    }
-
-    function moveShinyCursor(event) {
-      const rect = $("shinyPlane").getBoundingClientRect();
-      shinySaturation = clamp((event.clientX - rect.left) / rect.width, 0, 1);
-      shinyBrightness = 1 - clamp((event.clientY - rect.top) / rect.height, 0, 1);
-      updateShinyPicker();
     }
 
     function scoreLocalChoice(mode, answer, guess) {
@@ -6303,25 +6357,7 @@
       updateMarathonModifiers();
       updateMarathonOdds();
     });
-    $("shinyGuess").addEventListener("input", syncShinyHexInput);
-    $("shinyHue").addEventListener("input", updateShinyPicker);
-    $("shinyPlane").addEventListener("pointerdown", event => {
-      if (event.button !== 0 || !event.isPrimary) return;
-      event.currentTarget.setPointerCapture(event.pointerId);
-      moveShinyCursor(event);
-    });
-    $("shinyPlane").addEventListener("pointermove", event => {
-      if (event.currentTarget.hasPointerCapture(event.pointerId)) moveShinyCursor(event);
-    });
-    $("shinyPlane").addEventListener("keydown", event => {
-      const offsets = { ArrowLeft: [-.01, 0], ArrowRight: [.01, 0], ArrowDown: [0, -.01], ArrowUp: [0, .01] };
-      const offset = offsets[event.key];
-      if (!offset) return;
-      event.preventDefault();
-      shinySaturation = clamp(shinySaturation + offset[0], 0, 1);
-      shinyBrightness = clamp(shinyBrightness + offset[1], 0, 1);
-      updateShinyPicker();
-    });
+    const shinyPicker = bindColourPicker($("shinyAnswer"));
     $("nextRound").addEventListener("click", nextTurn);
     $("quitGame").addEventListener("click", () => {
       if (window.OnlineGame?.active()) return window.OnlineGame.leaveGame();
@@ -6383,8 +6419,8 @@
   <script src="./static/invite-qr.js?v=2"></script>
   <script src="./static/online-webrtc.js"></script>
   <script src="./static/emotes.js?v=15"></script>
-  <script src="./static/online-room.js?v=41"></script>
-  <script src="./static/online-doodle.js?v=10"></script>
+  <script src="./static/online-room.js?v=42"></script>
+  <script src="./static/online-doodle.js?v=12"></script>
   <script src="./static/online.js?v=58"></script>
 </body>
 </html>
