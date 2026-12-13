@@ -883,7 +883,9 @@
     .doodle-toolbar label { display: inline-flex; align-items: center; gap: 6px; }
     .doodle-ink { width: 36px; height: 36px; min-height: 0; padding: 0; border: 2px solid var(--line); }
     .doodle-ink[aria-pressed="true"] { outline: 2px solid var(--blue); outline-offset: 2px; }
-    #doodleFill[aria-pressed="true"] { border-color: var(--blue); background: var(--active-bg); color: var(--active-ink); }
+    .doodle-tools { display: flex; flex: 1 0 100%; flex-wrap: wrap; gap: 5px; }
+    .doodle-tools button { min-height: 44px; padding: .45rem .75rem; }
+    .doodle-tools button[aria-pressed="true"] { border-color: var(--blue); background: var(--active-bg); color: var(--active-ink); }
     .doodle-custom-colour { flex: 1 0 100%; max-width: 400px; }
     .doodle-custom-colour summary { width: fit-content; padding: 5px 0; cursor: pointer; font-weight: 700; }
     .doodle-custom-colour summary .colour-swatch { display: inline-block; vertical-align: middle; margin-inline-start: 4px; }
@@ -6417,10 +6419,10 @@
   </script>
   <div class="emote-stream" id="emoteStream" aria-live="polite"></div>
   <script src="./static/invite-qr.js?v=2"></script>
-  <script src="./static/online-webrtc.js"></script>
+  <script src="./static/online-webrtc.js?v=2"></script>
   <script src="./static/emotes.js?v=15"></script>
-  <script src="./static/online-room.js?v=42"></script>
-  <script src="./static/online-doodle.js?v=12"></script>
-  <script src="./static/online.js?v=58"></script>
+  <script src="./static/online-room.js?v=43"></script>
+  <script src="./static/online-doodle.js?v=13"></script>
+  <script src="./static/online.js?v=59"></script>
 </body>
 </html>

@@ -383,7 +383,6 @@ function readAnswer(mode, body) {
   return answer;
 }
 
-const maxStrokes = 2400;
 const maxGuessLog = 40;
 const nameKey = name => name.normalize("NFKD").toLowerCase().replace(/[^a-z0-9\u2640\u2642]/g, "")
   .replace(/\u2640/g, "f").replace(/\u2642/g, "m");
@@ -581,7 +580,7 @@ function doodleProgress(room, expired = false) {
 function validStroke(stroke) {
   if (!Array.isArray(stroke) || stroke.length !== 6) return false;
   const [colour, size, x, y, xx, yy] = stroke;
-  const validColour = (integer(colour) && colour < inkColours.length) ||
+  const validColour = (colour === null && size > 0) || (integer(colour) && colour < inkColours.length) ||
     (typeof colour === "string" && /^#[0-9a-f]{6}$/i.test(colour));
   return validColour && integer(size) && size <= 40 && (size > 0 || (x === xx && y === yy)) &&
     [x, y, xx, yy].every(value => integer(value) && value <= 1000);
@@ -611,7 +610,6 @@ function doodleAction(room, player, body) {
         if (!Array.isArray(strokes) || strokes.length < 1 || strokes.length > 64 || !strokes.every(validStroke)) {
           problem(400, "Invalid drawing update.");
         }
-        if (saved.length + strokes.length > maxStrokes) problem(409, "This canvas has reached its drawing limit.");
         saved.push(...strokes);
         round.drawings.set(player.id, saved);
       }
@@ -1200,7 +1198,7 @@ function act(room, player, body) {
   touch(room);
 }
 
-const api = { act, counterTarget, createRoom, doodleModes, expirePlayers, expireReservedSeats, garticMinimumPoints, inkColours, isAvatar, join, marathonModes, marathonOptions, maxMarathonFrequency, maxPlayers, maxStrokes,
+const api = { act, counterTarget, createRoom, doodleModes, expirePlayers, expireReservedSeats, garticMinimumPoints, inkColours, isAvatar, join, marathonModes, marathonOptions, maxMarathonFrequency, maxPlayers,
   marathonWeight, nextDeadline, pickMarathonMode, playerName, problem, removePlayer, requirePhase, reserveSeat, resumeSeat, snapshot, tick };
 if (typeof module === "object" && module.exports) module.exports = api;
 else root.PokedexRooms = api;

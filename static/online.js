@@ -11,7 +11,7 @@
   let pendingProfiles;
   let avatarUpdateTimer;
   let nameUpdateTimer;
-  let profileCheckpointTimer;
+  let checkpointTimer;
   const links = new Set();
   let authority;
   let guest;
@@ -74,8 +74,8 @@
   }
 
   function checkpointHost() {
-    clearTimeout(profileCheckpointTimer);
-    profileCheckpointTimer = undefined;
+    clearTimeout(checkpointTimer);
+    checkpointTimer = undefined;
     if (authority && authority.room.phase !== "closed") saveRoomSession({ host: true, room: authority.room, savedAt: Date.now() });
   }
 
@@ -583,8 +583,8 @@
     doodle.reset();
     clearProfileRequest();
     clearProfileUpdates();
-    clearTimeout(profileCheckpointTimer);
-    profileCheckpointTimer = undefined;
+    clearTimeout(checkpointTimer);
+    checkpointTimer = undefined;
     const previousPeer = signaller;
     guest = authority = signaller = undefined;
     cancelRequest("The room closed.");
@@ -763,6 +763,38 @@
     if (room.phase === "finished") showFinal();
   }
 
+  function sendRoomState(pipe, state) {
+    const { ownStrokes, drawings, ...doodle } = state.doodle ?? {};
+    const lists = Object.entries(drawings ?? {});
+    if (ownStrokes) lists.push([null, ownStrokes]);
+    if (lists.reduce((total, [, strokes]) => total + strokes.length, 0) <= 8192) {
+      pipe.send({ type: "state", state });
+      return;
+    }
+
+    // Keep each packet small and freeze the drawing history while it waits to send.
+    const saved = lists.map(([id, strokes]) => [id, strokes.slice()]);
+    function* packets() {
+      for (const [id, strokes] of saved) {
+        for (let start = 0; start < strokes.length; start += 512) {
+          yield { type: "drawing-part", revision: state.revision, id, strokes: strokes.slice(start, start + 512) };
+        }
+      }
+      yield { type: "state", state: { ...state, doodle }, drawingParts: true };
+    }
+    pipe.sendBatch(packets());
+  }
+
+  function receiveDrawingPart(link, message) {
+    const { revision, id, strokes } = message;
+    if (!Number.isSafeInteger(revision) || (id !== null && typeof id !== "string") ||
+        !Array.isArray(strokes) || strokes.length > 512) return;
+    if (link.drawings?.revision !== revision) link.drawings = { revision, lists: new Map() };
+    const lists = link.drawings.lists;
+    if (!lists.has(id)) lists.set(id, []);
+    lists.get(id).push(...strokes);
+  }
+
   function publish() {
     if (!authority) return;
     const current = authority;
@@ -771,7 +803,7 @@
     for (const link of links) {
       if (!link.member || !link.pipe) continue;
       try {
-        link.pipe.send({ type: "state", state: Room.snapshot(current.room, link.member) });
+        sendRoomState(link.pipe, Room.snapshot(current.room, link.member));
       } catch {
         failed.push(link);
       }
@@ -815,7 +847,7 @@
     const update = { type: "profile-update", revision: current.revision, playerId: player.id,
       name: changedName ? player.name : undefined, avatar: changedAvatar ? player.avatar : undefined };
     receiveProfileUpdate(update);
-    profileCheckpointTimer ??= setTimeout(checkpointHost, 250);
+    checkpointTimer ??= setTimeout(checkpointHost, 250);
     for (const link of [...links]) {
       if (!link.member) continue;
       try { link.pipe.send(update); }
@@ -920,7 +952,7 @@
       const phase = authority.room.phase;
       try {
         Room.act(authority.room, authority.player, payload);
-        checkpointHost();
+        checkpointTimer ??= setTimeout(checkpointHost, 250);
         relayInk(authority.player, payload);
       } catch (error) {
         if (phase !== authority.room.phase) publish();
@@ -931,7 +963,7 @@
     }
   }
 
-  const doodle = window.PokedexDoodle.create({ action, sendInk, status, isHost, waitingText });
+  const doodle = window.PokedexDoodle.create({ action, sendInk, isHost, waitingText });
 
   function dropLink(link) {
     clearTimeout(link.timer);
@@ -1019,7 +1051,7 @@
       } else if (message.type === "ink" && link.member) {
         if (message.payload?.action !== "ink") return;
         Room.act(authority.room, link.member, message.payload);
-        checkpointHost();
+        checkpointTimer ??= setTimeout(checkpointHost, 250);
         relayInk(link.member, message.payload);
       } else if (message.type === "emote" && link.member) {
         relayEmote(link.member, message.emote);
@@ -1199,14 +1231,27 @@
           } else if (message.type === "error") {
             if (!seat) fail(message.text);
             else if (pendingRequest?.id === message.id) cancelRequest(message.text);
+          } else if (message.type === "drawing-part") {
+            receiveDrawingPart(link, message);
+            if (!seat) {
+              clearTimeout(timer);
+              timer = setTimeout(() => fail("The host's browser did not finish sending the drawings."), 10_000);
+            }
           } else if (message.type === "state" && message.state?.code === code) {
+            const incoming = message.state;
+            if (message.drawingParts && incoming.doodle && link.drawings?.revision === incoming.revision) {
+              const lists = link.drawings.lists;
+              incoming.doodle.ownStrokes = lists.get(null);
+              incoming.doodle.drawings = Object.fromEntries([...lists].filter(([id]) => id !== null));
+            }
+            link.drawings = undefined;
             if (!seat) {
               clearTimeout(timer);
               seat = { host: false };
               setRoomUI(true);
               resolve();
             }
-            receive(message.state);
+            receive(incoming);
           }
         }
       };

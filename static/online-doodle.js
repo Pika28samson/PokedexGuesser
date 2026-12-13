@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const { garticMinimumPoints, inkColours, maxStrokes } = window.PokedexRooms;
+  const { garticMinimumPoints, inkColours } = window.PokedexRooms;
   const colourNames = ["Black", "White", "Red", "Orange", "Yellow", "Green", "Blue", "Purple", "Pink", "Brown"];
   const canvasMarkup = `<canvas class="doodle-canvas" width="640" height="400" aria-label="Pokémon drawing"></canvas>`;
 
@@ -44,13 +44,14 @@
     for (const [colour, size, x, y, xx, yy] of strokes) {
       const fromX = x * canvas.width / 1000;
       const fromY = y * canvas.height / 1000;
-      const ink = inkColours[colour] ?? colour;
+      const ink = colour === null ? "#000000" : inkColours[colour] ?? colour;
       // A zero-width drawing command fills the region at its first point.
       if (size === 0) {
         fillRegion(context, canvas.width, canvas.height,
           Math.min(canvas.width - 1, Math.floor(fromX)), Math.min(canvas.height - 1, Math.floor(fromY)), ink);
         continue;
       }
+      if (colour === null) context.globalCompositeOperation = "destination-out";
       context.beginPath();
       if (x === xx && y === yy) {
         context.fillStyle = ink;
@@ -64,10 +65,11 @@
         context.lineTo(xx * canvas.width / 1000, yy * canvas.height / 1000);
         context.stroke();
       }
+      if (colour === null) context.globalCompositeOperation = "source-over";
     }
   }
 
-  function create({ action, sendInk, status, isHost, waitingText }) {
+  function create({ action, sendInk, isHost, waitingText }) {
     const panel = $("doodlePanel");
     let state;
     let view;
@@ -113,7 +115,7 @@
     function bindCanvas() {
       canvas.dataset.editable = "true";
       const undo = $("doodleUndo");
-      const fill = $("doodleFill");
+      const tools = [...panel.querySelectorAll("[data-doodle-tool]")];
       const activeColour = $("doodleActiveColour");
       const swatches = [...panel.querySelectorAll("[data-ink]")];
       const picker = bindColourPicker($("doodleColourPicker"), hex => {
@@ -121,55 +123,71 @@
         activeColour.style.background = hex;
         for (const swatch of swatches) swatch.setAttribute("aria-pressed", "false");
       });
-      let filling = false;
-      fill.addEventListener("click", () => {
-        filling = !filling;
-        fill.setAttribute("aria-pressed", String(filling));
-      });
+      let tool = "pen";
+      function selectTool(next) {
+        tool = next;
+        for (const control of tools) control.setAttribute("aria-pressed", String(control.dataset.doodleTool === next));
+      }
+      for (const control of tools) control.addEventListener("click", () => selectTool(control.dataset.doodleTool));
       const position = event => {
         const box = canvas.getBoundingClientRect();
         return [Math.round(1000 * clamp((event.clientX - box.left) / box.width, 0, 1)),
           Math.round(1000 * clamp((event.clientY - box.top) / box.height, 0, 1))];
       };
-      const add = (from, to, width = size) => {
-        if (strokes.length >= maxStrokes) return status("This canvas is full. Undo a stroke or clear it to keep drawing.");
-        const stroke = [colour, width, ...from, ...to];
+      const add = (ink, width, from, to) => {
+        const stroke = [ink, width, ...from, ...to];
         strokes.push(stroke);
         paint(canvas, [stroke]);
         batch.push(stroke);
         if (batch.length >= 64) flush();
         else batchTimer ??= setTimeout(flush, 40);
       };
+      function endStroke(event) {
+        if (pointer?.id !== event.pointerId) return;
+        pointer = undefined;
+        flush();
+        undo.disabled = !brushStarts.length || state.doodle.ready.includes(state.me);
+      }
       canvas.addEventListener("pointerdown", event => {
-        if (event.button !== 0 || pointer || submitting || state.doodle.ready.includes(state.me)) return;
-        if (strokes.length >= maxStrokes) return status("This canvas is full. Undo a stroke or clear it to keep drawing.");
+        if (event.button !== 0 || !event.isPrimary || submitting || state.doodle.ready.includes(state.me)) return;
+        if (pointer) endStroke({ pointerId: pointer.id });
         const at = position(event);
+        if (tool === "eyedropper") {
+          const x = Math.min(canvas.width - 1, Math.floor(at[0] * canvas.width / 1000));
+          const y = Math.min(canvas.height - 1, Math.floor(at[1] * canvas.height / 1000));
+          const [red, green, blue, alpha] = canvas.getContext("2d").getImageData(x, y, 1, 1).data;
+          const hex = "#" + [red, green, blue].map(value =>
+            Math.round(255 + (value - 255) * alpha / 255).toString(16).padStart(2, "0")).join("");
+          const preset = inkColours.indexOf(hex);
+          colour = preset < 0 ? hex : preset;
+          picker.set(hex);
+          activeColour.style.background = hex;
+          for (const swatch of swatches) swatch.setAttribute("aria-pressed", String(Number(swatch.dataset.ink) === preset));
+          selectTool("pen");
+          return;
+        }
         brushStarts.push(strokes.length);
-        if (filling) {
-          add(at, at, 0);
+        if (tool === "fill") {
+          add(colour, 0, at, at);
           flush();
           undo.disabled = false;
           return;
         }
-        canvas.setPointerCapture(event.pointerId);
-        pointer = { id: event.pointerId, at };
+        pointer = { id: event.pointerId, at, ink: tool === "eraser" ? null : colour, width: size };
         undo.disabled = true;
-        add(at, at);
+        add(pointer.ink, pointer.width, at, at);
+        try { canvas.setPointerCapture(event.pointerId); } catch { /* The next press also clears a stale pointer. */ }
       });
       canvas.addEventListener("pointermove", event => {
         if (pointer?.id !== event.pointerId || submitting || state.doodle.ready.includes(state.me)) return;
+        if (event.pointerType === "mouse" && event.buttons === 0) return endStroke(event);
         const at = position(event);
         if (pointer.at[0] === at[0] && pointer.at[1] === at[1]) return;
-        add(pointer.at, at);
+        add(pointer.ink, pointer.width, pointer.at, at);
         pointer.at = at;
       });
       for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
-        canvas.addEventListener(type, event => {
-          if (pointer?.id !== event.pointerId) return;
-          pointer = undefined;
-          flush();
-          undo.disabled = !brushStarts.length || state.doodle.ready.includes(state.me);
-        });
+        canvas.addEventListener(type, endStroke);
       }
       panel.querySelector(".doodle-palette").addEventListener("click", event => {
         const button = event.target.closest("[data-ink]");
@@ -270,7 +288,12 @@
         ${draw ? `<div class="doodle-toolbar doodle-palette" aria-label="Drawing colours">${inkColours.map((ink, i) =>
           `<button class="doodle-ink" type="button" data-ink="${i}" style="background:${ink}" aria-label="${colourNames[i]}" aria-pressed="${i === colour}"></button>`).join("")}</div>
           <div class="doodle-toolbar"><label for="doodleSize">Brush size <input id="doodleSize" type="range" min="1" max="40" value="${size}"></label>
-          <button id="doodleFill" type="button" aria-pressed="false">Fill</button>
+          <div class="doodle-tools" role="group" aria-label="Drawing tools">
+            <button data-doodle-tool="pen" type="button" aria-pressed="true">Pen</button>
+            <button data-doodle-tool="fill" type="button" aria-pressed="false">Fill</button>
+            <button data-doodle-tool="eraser" type="button" aria-pressed="false">Eraser</button>
+            <button data-doodle-tool="eyedropper" type="button" aria-pressed="false">Eyedropper</button>
+          </div>
           <button id="doodleUndo" type="button" disabled>Undo</button>
           <button id="doodleClear" type="button">Clear</button>${gartic ? "" : '<button class="primary" id="doodleReady" type="button" aria-haspopup="dialog">Ready</button>'}
           <details class="doodle-custom-colour"><summary>Custom colour <span id="doodleActiveColour" class="colour-swatch" style="background:${inkColours[colour] ?? colour}" aria-hidden="true"></span></summary>
@@ -296,7 +319,7 @@
       if (ready) {
         const dialog = $("doodleReadyDialog");
         ready.addEventListener("click", () => {
-          if (pointer || submitting || dialog.open) return;
+          if (submitting || dialog.open) return;
           dialog.returnValue = "";
           dialog.showModal();
         });

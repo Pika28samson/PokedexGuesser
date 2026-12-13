@@ -91,10 +91,14 @@
     let length = 0;
     let stopped = false;
     let disconnectTimer;
+    let sendTimer;
+    const outgoing = [];
     function stop(reason) {
       if (stopped) return;
       stopped = true;
       clearTimeout(disconnectTimer);
+      clearTimeout(sendTimer);
+      outgoing.length = 0;
       connection.close();
       close(reason);
     }
@@ -142,16 +146,40 @@
       if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) return stop();
       message(decoded);
     });
+    function sendNow(data) {
+      const json = JSON.stringify(data).replace(/[^\u0000-\u007f]/g, character =>
+        "\\u" + character.charCodeAt(0).toString(16).padStart(4, "0"));
+      if (stopped || !connection.open) throw new Error("The peer connection is closed.");
+      if (json.length > maxMessage || connection.dataChannel?.bufferedAmount > 2 * maxMessage || connection.bufferSize > 128) throw new Error("The connection could not send this update.");
+      for (let offset = 0; offset < json.length; offset += frameSize) {
+        const last = offset + frameSize >= json.length;
+        connection.send((last ? "!" : ".") + json.slice(offset, offset + frameSize));
+      }
+    }
+
+    function drain() {
+      sendTimer = undefined;
+      try {
+        while (outgoing.length && !stopped) {
+          if (connection.dataChannel?.bufferedAmount > maxMessage || connection.bufferSize > 48) break;
+          const next = outgoing[0].next();
+          if (next.done) outgoing.shift();
+          else sendNow(next.value);
+        }
+        if (outgoing.length) sendTimer = setTimeout(drain, 20);
+      } catch (error) { stop(error.message); }
+    }
+
     return {
       send(data) {
-        const json = JSON.stringify(data).replace(/[^\u0000-\u007f]/g, character =>
-          "\\u" + character.charCodeAt(0).toString(16).padStart(4, "0"));
         if (stopped || !connection.open) throw new Error("The peer connection is closed.");
-        if (json.length > maxMessage || connection.dataChannel?.bufferedAmount > 2 * maxMessage || connection.bufferSize > 128) throw new Error("The connection could not send this update.");
-        for (let offset = 0; offset < json.length; offset += frameSize) {
-          const last = offset + frameSize >= json.length;
-          connection.send((last ? "!" : ".") + json.slice(offset, offset + frameSize));
-        }
+        if (outgoing.length) outgoing.push([data][Symbol.iterator]());
+        else sendNow(data);
+      },
+      sendBatch(messages) {
+        if (stopped || !connection.open) throw new Error("The peer connection is closed.");
+        outgoing.push(messages[Symbol.iterator]());
+        if (sendTimer === undefined) drain();
       },
       close: stop
     };
