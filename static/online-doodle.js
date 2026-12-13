@@ -207,7 +207,7 @@
         sendInk(state.sequence, { undoTo: strokes.length });
         undo.disabled = !brushStarts.length;
       });
-      panel.querySelector("#doodleClear").addEventListener("click", () => {
+      bindDrawingConfirmation("doodleClear", () => {
         clearTimeout(batchTimer);
         batchTimer = undefined;
         batch = [];
@@ -217,6 +217,34 @@
         undo.disabled = true;
         paint(canvas, null);
         sendInk(state.sequence, { strokes: null });
+      });
+    }
+
+    function drawingConfirmation(id, title, message, label, buttonClass) {
+      return `<dialog class="stat-dialog" id="${id}Dialog" aria-labelledby="${id}Title">
+        <form method="dialog">
+          <h3 id="${id}Title">${title}</h3>
+          <p>${message}</p>
+          <div class="pillbar">
+            <button value="cancel" class="ghost" autofocus>Keep drawing</button>
+            <button value="confirm" class="${buttonClass}">${label}</button>
+          </div>
+        </form>
+      </dialog>`;
+    }
+
+    function bindDrawingConfirmation(id, confirm) {
+      const button = $(id);
+      const dialog = $(`${id}Dialog`);
+      button.addEventListener("click", () => {
+        if (submitting || dialog.open) return;
+        dialog.returnValue = "";
+        dialog.showModal();
+      });
+      dialog.addEventListener("close", () => {
+        if (dialog.returnValue !== "confirm" || !button.isConnected || submitting || state?.phase !== "drawing" ||
+            state.doodle.ready.includes(state.me) || !permissions().draw) return;
+        return confirm(button);
       });
     }
 
@@ -263,16 +291,11 @@
     function showDrawing() {
       const { gartic, draw, guess } = permissions();
       const final = state.phase === "final-guess";
-      const readyDialog = draw && !gartic ? `<dialog class="stat-dialog" id="doodleReadyDialog" aria-labelledby="doodleReadyTitle">
-        <form method="dialog">
-          <h3 id="doodleReadyTitle">Submit your drawing?</h3>
-          <p>Your drawing will be locked for this round.</p>
-          <div class="pillbar">
-            <button value="cancel" class="ghost" autofocus>Keep drawing</button>
-            <button value="confirm" class="primary">Confirm ready</button>
-          </div>
-        </form>
-      </dialog>` : "";
+      const showReference = draw && state.doodle.showReference;
+      const clearDialog = draw ? drawingConfirmation("doodleClear", "Clear your drawing?",
+        "This will erase the entire canvas.", "Clear drawing", "danger") : "";
+      const readyDialog = draw && !gartic ? drawingConfirmation("doodleReady", "Submit your drawing?",
+        "Your drawing will be locked for this round.", "Confirm ready", "primary") : "";
       const guessForm = guess ? `<form class="doodle-guess">
           <div class="autocomplete"><input maxlength="80" autocomplete="off" autocapitalize="none" aria-label="Search Pokémon" placeholder="Search by Pokémon name or Pokédex number" required>
           <div class="suggestions"></div></div><button class="primary">${final ? "Submit final guess" : "Guess"}</button>
@@ -281,9 +304,10 @@
         ? `<p class="doodle-announcement" role="alert">${escapeHtml(playerName(state.doodle.firstGuesser))} guessed the Pokémon!</p>`
         : "";
       panel.innerHTML = `<h3>${final ? "Final guess" : gartic ? draw ? `Draw ${escapeHtml(state.doodle.prompt)}` : `${escapeHtml(playerName(state.doodle.drawer))} is drawing`
-        : `Draw ${escapeHtml(state.doodle.prompt)} from memory`}</h3>
+        : `Draw ${escapeHtml(state.doodle.prompt)}${showReference ? "" : " from memory"}`}</h3>
         ${announcement}${final && guess ? `<p>You have one final guess before the timer runs out.</p>${guessForm}` : ""}
         ${gartic && state.doodle.drawer !== state.me && state.doodle.participants.includes(state.me) ? '<p class="doodle-guess-count" role="status"></p>' : ""}
+        ${showReference ? referenceArtwork() : ""}
         ${!gartic && !draw ? "<p>Drawings will be revealed when the drawing phase ends.</p>" : canvasMarkup}
         ${draw ? `<div class="doodle-toolbar doodle-palette" aria-label="Drawing colours">${inkColours.map((ink, i) =>
           `<button class="doodle-ink" type="button" data-ink="${i}" style="background:${ink}" aria-label="${colourNames[i]}" aria-pressed="${i === colour}"></button>`).join("")}</div>
@@ -295,7 +319,7 @@
             <button data-doodle-tool="eyedropper" type="button" aria-pressed="false">Eyedropper</button>
           </div>
           <button id="doodleUndo" type="button" disabled>Undo</button>
-          <button id="doodleClear" type="button">Clear</button>${gartic ? "" : '<button class="primary" id="doodleReady" type="button" aria-haspopup="dialog">Ready</button>'}
+          <button id="doodleClear" type="button" aria-haspopup="dialog">Clear</button>${gartic ? "" : '<button class="primary" id="doodleReady" type="button" aria-haspopup="dialog">Ready</button>'}
           <details class="doodle-custom-colour"><summary>Custom colour <span id="doodleActiveColour" class="colour-swatch" style="background:${inkColours[colour] ?? colour}" aria-hidden="true"></span></summary>
             <div class="colour-picker" id="doodleColourPicker">
               <div class="colour-plane" role="slider" tabindex="0" aria-label="Brush colour saturation and brightness" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
@@ -308,24 +332,16 @@
               </div>
             </div>
           </details></div>` : ""}
-        ${final ? "" : guessForm}${gartic ? guessFeed() : ""}${readyDialog}`;
+        ${final ? "" : guessForm}${gartic ? guessFeed() : ""}${clearDialog}${readyDialog}`;
       canvas = panel.querySelector("canvas");
+      if (showReference) loadReference();
       if (draw) {
         strokes = [...(state.doodle.ownStrokes || [])];
         paint(canvas, strokes);
         bindCanvas();
       }
-      const ready = $("doodleReady");
-      if (ready) {
-        const dialog = $("doodleReadyDialog");
-        ready.addEventListener("click", () => {
-          if (submitting || dialog.open) return;
-          dialog.returnValue = "";
-          dialog.showModal();
-        });
-        dialog.addEventListener("close", async () => {
-          if (dialog.returnValue !== "confirm" || !ready.isConnected || state?.phase !== "drawing" ||
-              state.doodle.ready.includes(state.me)) return;
+      if (draw && !gartic) {
+        bindDrawingConfirmation("doodleReady", async ready => {
           ready.disabled = true;
           flush();
           if (!await send("ready-doodle")) ready.disabled = false;
@@ -453,20 +469,22 @@
 
     function showRanking(ids) {
       panel.innerHTML = `<h3>Rank drawings of ${escapeHtml(state.doodle.prompt)}</h3>${referenceArtwork()}
-        <p>Select the other drawings in order, starting with your favourite.</p>${gallery(ids, true)}
-        <div class="doodle-toolbar"><button id="clearRanks" type="button">Reset ranking</button>
-        <button id="submitRanks" class="primary" type="button">Submit ranking</button></div>`;
+        <p id="doodleVoteHint">Rank the other drawings from favourite to least favourite. Your ranking submits automatically.</p>${gallery(ids, true)}
+        <div class="doodle-toolbar"><button id="clearRanks" type="button">Reset ranking</button></div>`;
       drawGallery(ids);
-      for (const button of panel.querySelectorAll("[data-rank]")) button.addEventListener("click", () => {
+      const buttons = [...panel.querySelectorAll("[data-rank]")];
+      if (buttons.length && order.length === buttons.length && !state.doodle.voted.includes(state.me)) order.pop();
+      for (const button of buttons) button.addEventListener("click", async () => {
         order.push(button.dataset.rank);
+        const currentView = view;
+        const request = order.length === buttons.length && send("rank-doodle", { order: [...order] });
         updateRanking();
+        if (request && !await request && view === currentView && state.phase === "ranking") {
+          order.pop();
+          updateRanking();
+        }
       });
       $("clearRanks").addEventListener("click", () => { order = []; updateRanking(); });
-      $("submitRanks").addEventListener("click", async () => {
-        $("submitRanks").disabled = true;
-        await send("rank-doodle", { order: [...order] });
-        if (state?.phase === "ranking") updateRanking();
-      });
     }
 
     function updateRanking() {
@@ -475,16 +493,17 @@
       for (const button of buttons) {
         const rank = order.indexOf(button.dataset.rank) + 1;
         button.textContent = rank ? `Rank ${rank}` : voted ? "Ranking locked" : `Give rank ${order.length + 1}`;
-        button.disabled = voted || Boolean(rank);
+        button.disabled = voted || submitting || Boolean(rank);
       }
-      $("clearRanks").disabled = voted || !order.length;
-      $("submitRanks").disabled = voted || !buttons.length || order.length !== buttons.length;
-      $("submitRanks").textContent = voted ? "Ranking submitted" : "Submit ranking";
+      $("clearRanks").disabled = voted || submitting || !order.length;
+      $("doodleVoteHint").textContent = voted ? "Ranking submitted." : submitting ? "Submitting ranking…"
+        : "Rank the other drawings from favourite to least favourite. Your ranking submits automatically.";
     }
 
     function showReveal() {
       const { gartic } = permissions();
       const ids = gartic ? [state.doodle.drawer] : state.doodle.gallery;
+      const results = new Map(state.doodle.results.map(result => [result.id, result]));
       panel.innerHTML = `<h3>${escapeHtml(state.doodle.prompt)}</h3>${referenceArtwork()}
         ${ids.length ? `<div>${canvasMarkup}</div><div class="reveal-controls">
           <button type="button" id="previousDrawing" ${ids.length < 2 ? "hidden" : ""}>Previous</button>
@@ -506,8 +525,11 @@
           const id = ids[index];
           paint(picture, null);
           paint(picture, state.doodle.drawings?.[id] || []);
-          $("drawingCaption").textContent = gartic ? `${playerName(id)}’s drawing`
-            : `Drawing ${index + 1} of ${ids.length}${id === state.doodle.ownDrawing ? " · Yours" : ""}`;
+          const author = gartic ? id : state.doodle.drawingAuthors?.[id];
+          const rank = results.get(author)?.rank;
+          const tied = rank && state.doodle.results.some(result => result.id !== author && result.rank === rank);
+          $("drawingCaption").textContent = gartic ? `${playerName(id)}'s drawing`
+            : `${rank ? `${tied ? "Joint rank" : "Rank"} ${rank}` : "Unranked"} · ${playerName(author)}`;
           $("previousDrawing").disabled = index === 0;
           $("nextDrawing").disabled = index === ids.length - 1;
         }
@@ -529,6 +551,7 @@
         state = nextState;
         order = remainingOrder;
         panel.classList.toggle("doodle-preview", ["countdown", "preview"].includes(state.phase));
+        panel.classList.toggle("doodle-ranking", state.phase === "ranking");
         if (["countdown", "preview"].includes(state.phase)) showPreview();
         if (state.phase === "picking") showChoices();
         if (["drawing", "final-guess"].includes(state.phase)) showDrawing();

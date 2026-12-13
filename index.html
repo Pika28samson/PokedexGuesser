@@ -1582,7 +1582,7 @@
       #gameScreen #classicAnswer .row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       #gameScreen .doodle-panel > .doodle-canvas { width: min(100%, 43svh, 640px); }
       #gameScreen .doodle-gallery .doodle-canvas { width: min(100%, 21svh); }
-      #gameScreen .doodle-panel:has(#submitRanks) > .doodle-gallery { order: 1; }
+      #gameScreen .doodle-ranking > .doodle-gallery { order: 1; }
     }
     @media (min-width: 481px) and (max-width: 820px) and (max-height: 660px) {
       #gameScreen[data-round-kind="shiny"] .game-layout {
@@ -1608,10 +1608,11 @@
         align-items: start;
       }
       #gameScreen .doodle-panel:has(.doodle-palette) > h3 { grid-column: 1 / -1; }
+      #gameScreen .doodle-panel:has(.doodle-palette) > .doodle-reference { grid-column: 1 / -1; }
       #gameScreen .doodle-panel:has(.doodle-palette) > .doodle-canvas { grid-column: 1; grid-row: span 2; }
       #gameScreen .doodle-panel:has(.doodle-palette) > .doodle-toolbar { grid-column: 2; }
       #gameScreen .doodle-panel:has(.doodle-palette) > .doodle-guess-feed { grid-column: 1 / -1; }
-      #gameScreen .doodle-panel:has(#submitRanks) > .doodle-toolbar, #gameScreen #doodleNext { order: -1; }
+      #gameScreen .doodle-ranking > .doodle-toolbar, #gameScreen #doodleNext { order: -1; }
     }
     .round-mode {
       grid-area: 1 / 1;
@@ -1656,7 +1657,7 @@
     @media (min-width: 821px) and (pointer: fine) {
       #gameScreen .prompt .sprite-stage:not(.section) { width: calc(.95 * min(100%, var(--featured-clue-size))); }
       #gameScreen .prompt .sprite-stage.section { width: calc(.95 * min(100%, var(--clue-stage-size))); }
-      #gameScreen :is(.doodle-preview, .doodle-panel:has(#submitRanks)) { --clue-scale: .95; }
+      #gameScreen :is(.doodle-preview, .doodle-ranking) { --clue-scale: .95; }
     }
     #gameScreen .prompt .pillbar { justify-content: center; }
     #gameScreen .prompt:has(.shiny-clue) { min-height: 0; }
@@ -1680,6 +1681,17 @@
     #gameScreen .prompt .description { max-width: 45ch; line-height: 1.45; }
     #gameScreen .prompt :is(.big-number, .description) { text-wrap: balance; }
     #gameScreen .doodle-canvas { margin-inline: auto; }
+    @media (max-width: 820px) {
+      #gameScreen .doodle-panel > .doodle-canvas[data-editable="true"] {
+        width: min(calc(100% + 12px), 64svh, 640px);
+        margin-inline: 0;
+        justify-self: center;
+      }
+      #gameScreen .doodle-panel:has(.doodle-palette) > .doodle-reference img { width: min(72px, 12svh); }
+    }
+    @media (max-width: 820px) and (orientation: landscape) {
+      #gameScreen .doodle-panel > .doodle-canvas[data-editable="true"] { width: min(100%, 50svh, 640px); }
+    }
     #gameScreen .doodle-panel:has(#drawingCaption) { justify-items: center; }
     #gameScreen .doodle-panel:has(#drawingCaption) :is(.result-list, .reveal-controls) { width: min(100%, 640px); }
     #gameScreen .doodle-panel:has(#drawingCaption) > h3 { text-align: center; }
@@ -2055,7 +2067,8 @@
             <p>Who doesn't like attacking each other.</p>
           </div>
           </div>
-          <label><input type="checkbox" value="multiple-choice"> Multiple choices</label>
+          <div id="multipleChoiceField">
+          <label><input type="checkbox" value="multiple-choice" id="multipleChoiceModifier"> Multiple choices</label>
           <p>For beginners or faster pace.</p>
           <div class="field hide" id="choiceCountField">
             <label for="choiceCount">Number of choices</label>
@@ -2065,6 +2078,11 @@
             <strong>Players with multiple choices</strong>
             <div id="choicePlayers"></div>
             <p id="choicePlayerError" class="setup-error hide" role="alert">Select at least one player.</p>
+          </div>
+          </div>
+          <div class="hide" id="drawReferenceField">
+            <label><input type="checkbox" id="showDrawReference" disabled> Show reference</label>
+            <p>Keep the Pokémon artwork visible while drawing in Draw Battle.</p>
           </div>
         </fieldset>
         <button class="primary" type="submit">Start game</button>
@@ -2106,7 +2124,7 @@
         </button>
         <button type="button" class="choice category-choice hide" id="doodleMode" data-category="doodle">
           <span class="mode-icon" aria-hidden="true">&#9998;</span>
-          <strong>Doodle</strong><span>3+ players only.</span>
+          <strong>Doodle</strong><span>2+ players online.</span>
         </button>
         <button type="button" class="choice category-choice" data-mode="marathon">
           <span class="mode-icon" aria-hidden="true">🏁</span>
@@ -3638,7 +3656,7 @@
 [10326,678,"meowstic-female-mega",0,6,["psychic"],"meowstic"]
 ]
   </script>
-  <script src="./static/online-score.js?v=10"></script>
+  <script src="./static/online-score.js?v=11"></script>
   <script>
     const { shinyPoints, questionScore, scoreOnlineGuess, scoreChoiceGuess, hyperDemon, choiceModes, numberChoices } = window.PokedexScoring;
     const API = "https://pokeapi.co/api/v2";
@@ -4366,7 +4384,7 @@
 
     function readMarathonModifiers() {
       const field = $("marathonModifiers");
-      return field.disabled ? [] : [...field.querySelectorAll('input[type="checkbox"]:checked:not(:disabled):not([data-choice-player])')].map(input => input.value);
+      return field.disabled ? [] : [...field.querySelectorAll('input[type="checkbox"]:checked:not(:disabled):not([data-choice-player], #showDrawReference)')].map(input => input.value);
     }
 
     function individualMarathonModifier(modifiers = readMarathonModifiers()) {
@@ -4410,21 +4428,29 @@
       $("turnSeconds").disabled = !online || individual;
     }
 
-    function showMarathonSetup(kind, online, saved, players = 1, modifiers = [], spamMinutes, choiceSettings, members = []) {
+    function showMarathonSetup(kind, online, saved, players = 1, modifiers = [], spamMinutes, choiceSettings, members = [], showReference = false) {
       const field = $("marathonSetup");
       field.classList.toggle("hide", kind !== "marathon");
       field.disabled = kind !== "marathon";
       const modifierField = $("marathonModifiers");
-      modifierField.disabled = field.disabled;
+      const supportsChoices = kind === "marathon" || choiceModes.has(kind);
+      const supportsReference = online && (kind === "draw-battle" || kind === "marathon");
+      modifierField.disabled = !supportsChoices && !supportsReference;
       modifierField.classList.toggle("hide", modifierField.disabled);
       $("marathonFrequencyPanel").open = false;
-      const individual = online || players === 1;
+      const individual = kind === "marathon" && (online || players === 1);
       $("individualModifiers").classList.toggle("hide", !individual);
       for (const input of $("individualModifiers").querySelectorAll('input[type="checkbox"]')) input.disabled = !individual;
       $("counterattackField").classList.toggle("hide", !online || field.disabled);
       for (const input of modifierField.querySelectorAll('input[type="checkbox"]:not([data-choice-player])')) {
         input.checked = modifiers.includes(input.value) && (individual || !$("individualModifiers").contains(input));
       }
+      $("multipleChoiceField").classList.toggle("hide", !supportsChoices);
+      $("multipleChoiceModifier").disabled = !supportsChoices;
+      $("multipleChoiceModifier").checked = supportsChoices && Boolean(choiceSettings || modifiers.includes("multiple-choice"));
+      $("drawReferenceField").classList.toggle("hide", !supportsReference);
+      $("showDrawReference").disabled = !supportsReference;
+      $("showDrawReference").checked = supportsReference && showReference;
       if (spamMinutes !== undefined) $("spamMinutes").value = spamMinutes;
       $("choiceCount").value = choiceSettings?.count ?? 4;
       renderChoicePlayers(members, choiceSettings?.players ?? null);
@@ -4483,7 +4509,7 @@
         const frequency = Number(row.dataset.frequency);
         const enabled = available.has(mode);
         row.querySelector("small").textContent = !enabled
-          ? modifier && doodleModes.has(mode) ? `Unavailable in ${modifier === "spam" ? "Spam Mode" : "Hyper Demon"}` : "Needs 3 players"
+          ? modifier && doodleModes.has(mode) ? `Unavailable in ${modifier === "spam" ? "Spam Mode" : "Hyper Demon"}` : "Needs 2 players"
           : frequency ? `${Math.round(100 * frequency / total)}% chance` : "Off";
         const output = row.querySelector("output");
         if (output.value !== String(frequency)) output.value = frequency;
@@ -4532,7 +4558,7 @@
         flow,
         kind,
         marathonWeights,
-        choiceSettings: selectedMode === "marathon" ? readChoiceSettings() : undefined,
+        choiceSettings: readChoiceSettings(),
         spamDuration,
         roster,
         players: Array.from({ length: players }, (_, i) => ({
@@ -5259,6 +5285,12 @@
     async function buildAnswerChoices(session, count, roster) {
       const { kind, current } = session;
       if (!choiceModes.has(kind)) return;
+      if (kind === "all") {
+        const stats = STAT_KEYS.map(stat => current.stats[stat]);
+        const alternatives = stats.map(value => shuffledChoices(numberChoices(value, count).filter(option => option !== value)));
+        const distractors = Array.from({ length: count - 1 }, (_, i) => alternatives.map(options => options[i]));
+        return shuffledChoices([stats, ...distractors]);
+      }
       if (NUMERIC_MODES.has(kind)) return numberChoices(classicTarget(session).value, count);
       if (kind === "shiny") {
         const answer = session.shinyRound.shinyColour.toLowerCase();
@@ -5527,22 +5559,32 @@
       }
     }
 
-    function renderAnswerControls() {
+    function renderMultipleChoices(show, reset = false) {
       const choicePanel = $("multipleChoiceAnswer");
-      choicePanel.classList.toggle("hide", !game.answerChoices);
-      if (game.answerChoices) {
+      choicePanel.classList.toggle("hide", !show);
+      if (reset) choicePanel.replaceChildren();
+      if (!show) return;
+      const options = JSON.stringify(game.answerChoices);
+      if (choicePanel.childElementCount && choicePanel.dataset.options === options) return;
+      choicePanel.dataset.options = options;
+      choicePanel.innerHTML = game.answerChoices.map((choice, index) => {
+        const label = Array.isArray(choice) ? choice.map((value, i) => `${STAT_LABELS[STAT_KEYS[i]]} ${value}`).join(" · ")
+          : typeof choice === "string" ? colourSwatch(choice) : typeof choice === "number" ? choice : escapeHtml(choice.label);
+        return `<button type="button" aria-pressed="false" data-answer-choice="${index}">${label}</button>`;
+      }).join("");
+    }
+
+    function renderAnswerControls() {
+      const questionMode = game.kind === "question";
+      renderMultipleChoices(Boolean(game.answerChoices) && !questionMode, true);
+      if (game.answerChoices && !questionMode) {
         for (const id of ["classicAnswer", "shinyAnswer", "questionAnswer", "nameAnswer"]) $(id).classList.add("hide");
-        choicePanel.innerHTML = game.answerChoices.map((choice, index) => {
-          const label = typeof choice === "string" ? colourSwatch(choice) : typeof choice === "number" ? choice : escapeHtml(choice.label);
-          return `<button type="button" aria-pressed="false" data-answer-choice="${index}">${label}</button>`;
-        }).join("");
         return;
       }
       const classic = game.flow === "classic";
       const shiny = game.kind === "shiny";
       $("classicAnswer").classList.toggle("hide", !classic);
       $("shinyAnswer").classList.toggle("hide", !shiny);
-      const questionMode = game.kind === "question";
       $("questionAnswer").classList.toggle("hide", !questionMode);
       $("nameAnswer").classList.toggle("hide", shiny || classic || (questionMode && $("questionAction").value !== "guess"));
       if (shiny) {
@@ -5567,7 +5609,9 @@
       $("questionAction").value = forcedGuess ? "guess" : $("questionAction").value;
       $("questionAction").disabled = forcedGuess;
       $("questionChoiceWrap").classList.toggle("hide", $("questionAction").value === "guess");
-      $("nameAnswer").classList.toggle("hide", $("questionAction").value !== "guess");
+      const isGuess = $("questionAction").value === "guess";
+      renderMultipleChoices(isGuess && Boolean(game.answerChoices));
+      $("nameAnswer").classList.toggle("hide", !isGuess || Boolean(game.answerChoices));
       $("submitAnswer").textContent = game.question.final ? "Submit final guess"
         : $("questionAction").value === "guess" ? "Submit guess" : "Ask question";
       const options = QUESTION_DEFS.map(q => {
@@ -5809,7 +5853,7 @@
       let answerHtml = "";
       let lose = false;
       if (game.kind === "all") {
-        const guesses = [...document.querySelectorAll(".allStat")].map(input => ({
+        const guesses = choice ? choice.map((guess, i) => ({ stat: STAT_KEYS[i], raw: String(guess), guess })) : [...document.querySelectorAll(".allStat")].map(input => ({
           stat: input.dataset.stat,
           raw: input.value,
           guess: Number(input.value)
@@ -5817,7 +5861,8 @@
         if (guesses.some(g => g.raw.trim() === "" || Number.isNaN(g.guess))) return badInput("Enter all six stats.");
         const diffs = guesses.map(g => Math.abs(g.guess - p.stats[g.stat]));
         const totalDiff = diffs.reduce((a, b) => a + b, 0);
-        ({ points, lose } = scoreOnlineGuess("all", { stats: guesses.map(g => p.stats[g.stat]) }, guesses.map(g => g.guess)));
+        const scoreGuess = choice === undefined ? scoreOnlineGuess : scoreLocalChoice;
+        ({ points, lose } = scoreGuess("all", { stats: guesses.map(g => p.stats[g.stat]) }, guesses.map(g => g.guess)));
         answerHtml = `<div class="answer-list">${STAT_KEYS.map((s, i) => `
           <div class="answer-row"><strong>${STAT_LABELS[s]}</strong>: answer ${p.stats[s]}, your guess ${round(guesses[i].guess)}, miss ${round(diffs[i])}</div>
         `).join("")}</div>`;
@@ -5873,8 +5918,8 @@
       const action = state.final || state.turn >= 10 ? "guess" : $("questionAction").value;
       const playerName = game.players[game.active].name;
       if (action === "guess") {
-        const guess = resolvePokemonGuess();
-        if (!guess) return badInput("Choose a Pokemon from the search list.");
+        const guess = game.answerChoices ? selectedAnswerChoice() : resolvePokemonGuess();
+        if (!guess) return badInput(game.answerChoices ? "Select an answer first." : "Choose a Pokemon from the search list.");
         const correct = guess.id === game.current.id;
         const points = correct ? questionScore(state.turn) : 0;
         const lose = !correct && state.turn >= 10;
@@ -5892,7 +5937,7 @@
           state.history.push({ player: playerName, text: "guessed correctly." });
         } else {
           showEliminations([applyResult(result)]);
-          const text = `guessed ${guess.display}: wrong.`;
+          const text = `guessed ${guess.display ?? guess.label}: wrong.`;
           state.history.push({ player: playerName, text });
           $("feedback").innerHTML = `<strong>${escapeHtml(playerName)} ${escapeHtml(text)}</strong><p class="result-message">The round continues.</p>`;
         }
@@ -6421,8 +6466,8 @@
   <script src="./static/invite-qr.js?v=2"></script>
   <script src="./static/online-webrtc.js?v=2"></script>
   <script src="./static/emotes.js?v=15"></script>
-  <script src="./static/online-room.js?v=43"></script>
-  <script src="./static/online-doodle.js?v=13"></script>
-  <script src="./static/online.js?v=59"></script>
+  <script src="./static/online-room.js?v=45"></script>
+  <script src="./static/online-doodle.js?v=15"></script>
+  <script src="./static/online.js?v=61"></script>
 </body>
 </html>

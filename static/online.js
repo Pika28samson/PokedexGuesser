@@ -44,7 +44,7 @@
   const counterArrowFadeTime = 280;
   let lastLightningDraw = -Infinity;
   const isHost = () => Boolean(room && room.host === room.me);
-  const canDoodle = () => room?.players.filter(player => !player.departed).length >= 3;
+  const canDoodle = () => room?.players.filter(player => !player.departed).length >= 2;
   const currentScreen = () => document.querySelector(".screen.active")?.id;
 
   function waitingText(players, ids) {
@@ -523,7 +523,7 @@
     }
     let message = "";
     if (incomingAttack) {
-      message = "Incoming attack.";
+      message = counter.incoming.from === null ? "Lead attack. Score at least 50 points on an answer to block it." : "Incoming attack.";
     } else if (paralysis) {
       message = "Paralyzed. Answers earn half points until the countdown ends.";
     }
@@ -718,17 +718,18 @@
       if (room.phase === "setup" && changed) {
         const players = room.players.filter(player => !player.departed);
         showMarathonSetup(room.matchMode, true, room.settings?.marathonWeights, players.length,
-          room.matchMode === "marathon" ? room.settings?.modifiers : undefined, room.settings?.spamMinutes, room.settings?.choices, players);
+          room.matchMode === "marathon" ? room.settings?.modifiers : undefined, room.settings?.spamMinutes, room.settings?.choices, players,
+          room.settings?.showReference);
         if (room.settings) {
           $("startingLives").value = room.settings.lives;
           $("roundLimit").value = room.settings.rounds;
           $("turnSeconds").value = room.settings.turnSeconds;
         }
         screen("setupScreen");
-      } else if (room.phase === "setup" && room.matchMode === "marathon") {
+      } else if (room.phase === "setup") {
         const players = room.players.filter(player => !player.departed);
         renderChoicePlayers(players);
-        updateMarathonOdds(players.length);
+        if (room.matchMode === "marathon") updateMarathonOdds(players.length);
       }
       if (room.phase === "preparing") {
         if (room.serverNow !== undefined && currentScreen() === "gameScreen") {
@@ -1639,7 +1640,8 @@
     const isGuess = actionSelect.value === "guess";
     $("questionAnswer").classList.remove("hide");
     $("questionChoiceWrap").classList.toggle("hide", isGuess);
-    $("nameAnswer").classList.toggle("hide", !isGuess);
+    renderMultipleChoices(isGuess && Boolean(game.answerChoices));
+    $("nameAnswer").classList.toggle("hide", !isGuess || Boolean(game.answerChoices));
     $("submitAnswer").textContent = finalTurn ? "Submit final guess" : isGuess ? "Submit guess" : "Ask question";
     const previous = $("questionChoice").value;
     $("questionChoice").innerHTML = QUESTION_DEFS.map(q => {
@@ -1668,6 +1670,9 @@
     const locked = room.answered.includes(room.me);
     const isQuestion = room.mode === "question";
     const questionFinal = Boolean(room.questions?.finalTurn);
+    if (reset || (isQuestion && (questionFinal !== game?.questionFinal || game?.players[game.active]?.id !== room.questions.active))) {
+      $("multipleChoiceAnswer").replaceChildren();
+    }
     if (questionFinal && !game?.questionFinal) {
       selectedPokemon = null;
       $("pokemonSearch").value = "";
@@ -1801,7 +1806,7 @@
     if (game.answerChoices) {
       guess = selectedAnswerChoice();
       if (guess === undefined) return badInput("Select an answer first.");
-      if (typeof guess === "object") guess = { id: guess.id, speciesId: guess.speciesId };
+      if (typeof guess === "object" && !Array.isArray(guess)) guess = { id: guess.id, speciesId: guess.speciesId };
     } else if (room.mode === "shiny") {
       guess = readShinyGuess();
       if (!guess) return invalidShinyGuess();
@@ -1909,7 +1914,8 @@
       }
       return action("setup", { lives: $("startingLives").valueAsNumber, rounds: $("roundLimit").disabled ? 0 : $("roundLimit").valueAsNumber,
         turnSeconds: $("turnSeconds").disabled ? 0 : $("turnSeconds").valueAsNumber, marathonWeights: weights, modifiers: readMarathonModifiers(),
-        spamMinutes: $("spamMinutes").disabled ? undefined : $("spamMinutes").valueAsNumber, choices });
+        spamMinutes: $("spamMinutes").disabled ? undefined : $("spamMinutes").valueAsNumber, choices,
+        showReference: !$("showDrawReference").disabled && $("showDrawReference").checked });
     },
     mode: (mode, stats) => action("mode", { mode, stats }),
     voteForMode: mode => room?.phase === "modes" && !isHost() && action("mode-vote", { mode }),

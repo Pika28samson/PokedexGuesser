@@ -200,10 +200,16 @@
     }
   };
 
-  const choiceModes = new Set(["shadow", "shiny", "pixel", "number", "description", "stats", "best", "height", "weight"]);
+  const choiceModes = new Set(["shadow", "shiny", "pixel", "section", "number", "description", "question", "stats",
+    "best", "specific", "total", "all", "height", "weight"]);
+
+  function sameStats(a, b) {
+    return Array.isArray(b) && a.length === b.length && a.every((value, index) => value === b[index]);
+  }
 
   function scoreChoiceGuess(mode, answer, guess, spamOrHyperDemon = false) {
     const correct = mode === "shiny" ? guess.toLowerCase() === answer.colour.toLowerCase()
+      : mode === "all" ? sameStats(answer.stats, guess)
       : answer.target ? guess === answer.target.value
       : mode === "number" ? guess.speciesId === answer.speciesId
       : guess.id === answer.id;
@@ -211,13 +217,13 @@
   }
 
   function numberChoices(answer, count, random = Math.random) {
-    const step = Math.ceil(.15 * answer);
-    const offsets = Array.from({ length: count }, (_, offset) => offset).filter(offset => answer - offset * step > 0);
+    const step = Math.max(1, Math.ceil(.15 * answer));
+    const offsets = Array.from({ length: count }, (_, offset) => offset).filter(offset => offset === 0 || answer - offset * step > 0);
     const offset = offsets[Math.floor(random() * offsets.length)];
     return Array.from({ length: count }, (_, i) => Number((answer + (i - offset) * step).toPrecision(12)));
   }
 
-  const api = { rgbToOklab, colourDistance, shinyPoints, questionScore, scoreDiff, validOnlineGuess, scoreOnlineGuess, scoreChoiceGuess, hyperDemon, choiceModes, numberChoices };
+  const api = { rgbToOklab, colourDistance, shinyPoints, questionScore, scoreDiff, validOnlineGuess, scoreOnlineGuess, scoreChoiceGuess, sameStats, hyperDemon, choiceModes, numberChoices };
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.PokedexScoring = api;
 })(globalThis);
