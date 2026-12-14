@@ -1,8 +1,10 @@
 (function (root) {
 "use strict";
 
-const { scoreOnlineGuess, scoreChoiceGuess, sameStats, validOnlineGuess, hyperDemon, choiceModes } = typeof module === "object" && module.exports
+const { scoreOnlineGuess, scoreChoiceGuess, sameStats, validOnlineGuess, hyperDemon, choiceModes, speciesGuessModes, matchesPokemonGuess } = typeof module === "object" && module.exports
   ? require("./online-score.js") : root.PokedexScoring;
+const { defaultLevel: defaultLarpLevel, validLevel: validLarpLevel } = typeof module === "object" && module.exports
+  ? require("./larp-roster.js") : root.PokedexLarp;
 const disconnectLimit = 90_000;
 const marathonModes = Object.freeze({ shadow: 3, best: 2, stats: 1, shiny: 3, measurements: 2,
   pixel: 3, number: 1, description: 1, "draw-battle": 2, gartic: 2 });
@@ -32,7 +34,7 @@ const doodleMinimumPlayers = 2;
 const doodleChoiceCount = 4;
 const maxPhoneDescription = 240;
 const maxDoodleVoteSeconds = 60;
-const doodlePhases = ["countdown", "preview", "picking", "drawing", "describing", "final-guess", "ranking", "reveal"];
+const doodlePhases = ["countdown", "preview", "picking", "drawing", "describing", "phone-guess", "final-guess", "ranking", "reveal"];
 const inkColours = ["#222838", "#ffffff", "#e53d4f", "#f18a31", "#f4ce40", "#39a95c", "#288ce8", "#8450cd", "#ed72aa", "#845632"];
 const modes = new Set(["shadow", "pixel", "shiny", "best", "total", "all", "specific", "stats",
   "height", "weight", "number", "description", "question", "marathon", ...doodleModes]);
@@ -251,6 +253,7 @@ function snapshot(room, player) {
   const result = {
     phase: room.phase, code: room.code, revision: room.revision, host: room.host, me: player.id,
     mode: room.mode, matchMode: room.matchMode ?? room.mode, settings: room.settings, sequence: room.sequence, number: room.number,
+    larpLevel: room.larpLevel ?? defaultLarpLevel,
     finishers: room.phase === "finished" ? room.finishers : undefined,
     serverNow: counterActive || room.settings?.modifiers?.includes("hyper-demon") ? Date.now() : undefined,
     players: room.players.map(({ id, name, avatar, score, wins, total, lives, departed, hyper, counter, modeVote }) =>
@@ -358,7 +361,11 @@ function readChoices(room, mode, body, answer) {
     if (typeof choice.label !== "string" || !choice.label.trim() || choice.label.length > 120) problem(400, "Invalid Pokémon name choice.");
     return { id: choice.id, speciesId: choice.speciesId, label: choice.label };
   });
-  const distinct = new Set(options.map(choice => Array.isArray(choice) ? JSON.stringify(choice) : typeof choice === "object" ? choice.id : choice));
+  const distinct = new Set(options.map(choice => {
+    if (Array.isArray(choice)) return JSON.stringify(choice);
+    if (typeof choice !== "object") return choice;
+    return speciesGuessModes.has(mode) ? choice.speciesId : choice.id;
+  }));
   const correct = mode === "shiny" ? answer.colour.toLowerCase() : mode === "all" ? answer.stats : answer.target?.value ?? answer;
   if (distinct.size !== options.length || !options.some(choice => matchesChoice(choice, correct))) problem(400, "Answer choices must include the answer once.");
   return options;
@@ -375,7 +382,7 @@ function readAnswer(mode, body) {
     problem(400, "Could not prepare this clue.");
   }
   const answer = { id: body.answer.id, speciesId: body.answer.speciesId };
-  if (mode === "number" && !validOnlineGuess(mode, answer)) problem(400, "Choose a base form for the Pokédex number.");
+  if (mode === "number" && !validOnlineGuess(mode, answer)) problem(400, "Choose a Pokémon for the Pokédex number.");
   if (typeof body.answer.sprite === "string" && body.answer.sprite.length < 512) answer.sprite = body.answer.sprite;
   if (mode === "all") {
     const stats = body.answer.stats;
@@ -525,15 +532,19 @@ function openPhone(room, body) {
   }
   const chains = Object.fromEntries(participants.map(id => [id, []]));
   room.round = { doodle: true, participants, drawings: new Map(),
-    phone: { step: 0, lastStep: Math.max(2, participants.length - 1), offers, chains, ready: new Set() } };
+    phone: { step: 0, lastStep: Math.max(3, participants.length - 1), finalGuess: true, offers, chains, ready: new Set() } };
   room.phase = "picking";
   startClock(room, Math.min(15, room.settings.turnSeconds));
 }
 
-function phoneChainOwner(round, id) {
+function phoneChainOwner({ round, phase }, id) {
   const { participants, phone } = round;
+  const count = participants.length;
   const index = participants.indexOf(id);
-  return participants[(index - phone.step + participants.length) % participants.length];
+  const offset = phone.step % count;
+  // In a short or restored round, the final pass can wrap back to the original picker.
+  const pass = phase === "phone-guess" && offset === 0 ? Math.min(count - 1, Math.max(2, count - 2)) : offset;
+  return participants[(index - pass + count) % count];
 }
 
 function phoneSnapshot(room, player) {
@@ -541,20 +552,24 @@ function phoneSnapshot(room, player) {
   const { step, lastStep, ready, chains, offers } = round.phone;
   const reveal = phase === "reveal" || phase === "finished";
   const participating = eligible(room, player);
-  const owner = participating ? phoneChainOwner(round, player.id) : undefined;
-  const previous = chains[owner]?.[step - 1];
-  const drawingId = step % 2 ? `${step}:${owner}` : previous?.drawing;
+  const owner = participating ? phoneChainOwner(room, player.id) : undefined;
+  const chain = chains[owner];
+  const previous = chain?.[step - 1];
+  // For three players the final guesser already wrote the last description.
+  const clue = phase === "phone-guess" && previous?.author === player.id ? chain[step - 2] : previous;
+  const receivingDrawing = phase === "describing" || phase === "phone-guess";
+  const drawingId = receivingDrawing ? clue?.drawing : undefined;
   const drawings = reveal ? Object.fromEntries(round.drawings)
-    : phase === "describing" && drawingId ? { [drawingId]: round.drawings.get(drawingId) || [] } : undefined;
+    : drawingId ? { [drawingId]: round.drawings.get(drawingId) || [] } : undefined;
   return {
-    phone: { step, lastStep, chains: reveal ? chains : undefined, drawing: phase === "describing" ? drawingId : undefined },
+    phone: { step, lastStep, chains: reveal ? chains : undefined, drawing: drawingId },
     participants: round.participants, secondsLeft: secondsLeft(round), ready: [...ready],
     waitingFor: reveal ? [] : doodleMembers(room).filter(member => !ready.has(member.id)).map(member => member.id),
     options: phase === "picking" && participating ? offers[player.id].map(option => option.name) : undefined,
-    prompt: phase === "drawing" && participating ? previous?.text : undefined,
+    prompt: phase === "drawing" || phase === "phone-guess" ? clue?.text : undefined,
     pokemonId: phase === "drawing" && participating && step === 1 ? previous?.pokemonId : undefined,
     showReference: phase === "drawing" && participating && step === 1,
-    ownStrokes: phase === "drawing" && participating ? round.drawings.get(drawingId) : undefined,
+    ownStrokes: phase === "drawing" && participating ? round.drawings.get(`${step}:${owner}`) : undefined,
     drawings
   };
 }
@@ -562,14 +577,20 @@ function phoneSnapshot(room, player) {
 function recordPhoneEntry(room, id, value) {
   const { round } = room;
   const { step, offers, chains, ready } = round.phone;
-  const owner = phoneChainOwner(round, id);
+  const owner = phoneChainOwner(room, id);
   const entry = { author: id };
   if (room.phase === "picking") {
     const choice = offers[id][value ?? 0];
     entry.text = choice.name;
     entry.pokemonId = choice.id;
   } else if (room.phase === "drawing") entry.drawing = `${step}:${owner}`;
-  else entry.text = value;
+  else {
+    entry.text = value;
+    if (room.phase === "phone-guess") {
+      entry.guess = true;
+      if (value !== undefined) entry.correct = nameKey(value) === nameKey(chains[owner][0].text);
+    }
+  }
   chains[owner][step] = entry;
   ready.add(id);
 }
@@ -581,15 +602,20 @@ function phoneProgress(room, expired = false) {
   for (const id of round.participants) {
     if (!phone.ready.has(id)) recordPhoneEntry(room, id);
   }
-  if (phone.step === phone.lastStep) {
+  if (room.phase === "phone-guess") {
     delete round.deadline;
     room.phase = "reveal";
     if (lastRound(room)) finishGame(room);
     return;
   }
+  if (!phone.finalGuess) {
+    // Keep the turns in progress when restoring an older room, then add the guess.
+    phone.lastStep += 1;
+    phone.finalGuess = true;
+  }
   phone.step += 1;
   phone.ready.clear();
-  room.phase = phone.step % 2 ? "drawing" : "describing";
+  room.phase = phone.step === phone.lastStep ? "phone-guess" : phone.step % 2 ? "drawing" : "describing";
   startClock(room);
 }
 
@@ -735,7 +761,7 @@ function phoneAction(room, player, body) {
       break;
     case "ink":
       requirePhase(room, "drawing");
-      updateDrawing(round, `${step}:${phoneChainOwner(round, player.id)}`, body);
+      updateDrawing(round, `${step}:${phoneChainOwner(room, player.id)}`, body);
       return;
     case "ready-doodle":
       requirePhase(room, "drawing");
@@ -744,6 +770,11 @@ function phoneAction(room, player, body) {
       requirePhase(room, "describing");
       value = typeof body.description === "string" ? body.description.trim() : "";
       if (!value || value.length > maxPhoneDescription) problem(400, "Enter a description of up to 240 characters.");
+      break;
+    case "guess-phone":
+      requirePhase(room, "phone-guess");
+      value = typeof body.guess === "string" ? body.guess.trim() : "";
+      if (!value || value.length > 80 || !nameKey(value)) problem(400, "Enter a Pokémon name.");
       break;
     default:
       problem(409, "That action is unavailable in Gartic Phone.");
@@ -1225,7 +1256,7 @@ function startGame(room) {
 function act(room, player, body) {
   const now = Date.now();
   tick(room, now);
-  if ((["lock", "lobby", "modes", "setup", "mode", "clue", "race-clue", "again", "end", "kick"].includes(body.action) ||
+  if ((["lock", "larp-level", "lobby", "modes", "setup", "mode", "clue", "race-clue", "again", "end", "kick"].includes(body.action) ||
       (body.action === "next" && room.phase !== "race")) && player.id !== room.host) {
     problem(403, "Only the host can do that.");
   }
@@ -1235,9 +1266,16 @@ function act(room, player, body) {
       requirePhase(room, "lobby");
       setProfile(room, player, body);
       break;
+    case "larp-level":
+      requirePhase(room, "lobby");
+      if (!validLarpLevel(body.level)) problem(400, "Choose a Larp-o-meter level.");
+      room.larpLevel = body.level;
+      break;
     case "lock":
       requirePhase(room, "lobby");
+      if (body.larpLevel !== undefined && !validLarpLevel(body.larpLevel)) problem(400, "Choose a Larp-o-meter level.");
       setProfile(room, player, body);
+      if (body.larpLevel !== undefined) room.larpLevel = body.larpLevel;
       for (const member of room.players) delete member.modeVote;
       room.phase = "modes";
       break;
@@ -1343,7 +1381,7 @@ function act(room, player, body) {
       if (body.action === "guess") {
         if (!validOnlineGuess(room.mode, body.guess)) problem(400, "Enter a valid guess.");
         enforceAnswerChoice(room, player, round, body.guess);
-        if (room.mode === "question" && !round.questions.finalTurn && body.guess.id === round.answer.id) {
+        if (room.mode === "question" && !round.questions.finalTurn && matchesPokemonGuess(room.mode, round.answer, body.guess)) {
           round.questions.finalTurn = round.questions.history.length + 1;
           round.questions.firstSolver = player.id;
           round.guesses.clear();
@@ -1378,6 +1416,7 @@ function act(room, player, body) {
     case "ready-doodle":
     case "rank-doodle":
     case "describe-phone":
+    case "guess-phone":
     case "guess-doodle":
       if (body.action === "guess-doodle") return doodleAction(room, player, body);
       doodleAction(room, player, body);

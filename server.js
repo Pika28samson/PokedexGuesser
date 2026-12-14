@@ -13,6 +13,7 @@ const files = new Map([
   ["/service-worker.js", ["service-worker.js", "text/javascript"]],
   ["/static/online.js", ["static/online.js", "text/javascript"]],
   ["/static/online-score.js", ["static/online-score.js", "text/javascript"]],
+  ["/static/larp-roster.js", ["static/larp-roster.js", "text/javascript"]],
   ["/static/online-room.js", ["static/online-room.js", "text/javascript"]],
   ["/static/online-webrtc.js", ["static/online-webrtc.js", "text/javascript"]],
   ["/static/online-doodle.js", ["static/online-doodle.js", "text/javascript"]],

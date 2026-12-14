@@ -81,11 +81,16 @@
     return Math.max(5, Math.round(maxPoints * (1 - diff / tolerance)));
   }
 
+  const speciesGuessModes = new Set(["number", "description", "stats", "question"]);
+
+  function matchesPokemonGuess(mode, answer, guess) {
+    return speciesGuessModes.has(mode) ? guess.speciesId === answer.speciesId : guess.id === answer.id;
+  }
+
   function validOnlineGuess(mode, guess) {
     if (mode === "all") return Array.isArray(guess) && guess.length === 6 && guess.every(Number.isFinite);
     if (mode === "shiny") return typeof guess === "string" && /^#[0-9a-f]{6}$/i.test(guess);
     if (["best", "total", "specific", "height", "weight"].includes(mode)) return Number.isFinite(guess);
-    if (mode === "number") return Number.isSafeInteger(guess?.id) && guess.id > 0 && guess.id === guess.speciesId;
     return Number.isSafeInteger(guess?.id) && guess.id > 0 && Number.isSafeInteger(guess.speciesId) && guess.speciesId > 0;
   }
 
@@ -107,7 +112,7 @@
       const diff = Math.abs(guess.speciesId - answer.speciesId);
       points = scoreDiff(diff, 150, 100, 50);
     } else {
-      points = guess.id === answer.id ? mode === "question" ? questionScore(turn) : 100 : 0;
+      points = matchesPokemonGuess(mode, answer, guess) ? (mode === "question" ? questionScore(turn) : 100) : 0;
       return { points, lose: points === 0 && (mode !== "question" || turn >= 10) };
     }
     return { points, lose: points === 0 };
@@ -211,8 +216,7 @@
     const correct = mode === "shiny" ? guess.toLowerCase() === answer.colour.toLowerCase()
       : mode === "all" ? sameStats(answer.stats, guess)
       : answer.target ? guess === answer.target.value
-      : mode === "number" ? guess.speciesId === answer.speciesId
-      : guess.id === answer.id;
+      : matchesPokemonGuess(mode, answer, guess);
     return { points: correct ? (spamOrHyperDemon ? 50 : 80) : 0, lose: !correct };
   }
 
@@ -223,7 +227,7 @@
     return Array.from({ length: count }, (_, i) => Number((answer + (i - offset) * step).toPrecision(12)));
   }
 
-  const api = { rgbToOklab, colourDistance, shinyPoints, questionScore, scoreDiff, validOnlineGuess, scoreOnlineGuess, scoreChoiceGuess, sameStats, hyperDemon, choiceModes, numberChoices };
+  const api = { rgbToOklab, colourDistance, shinyPoints, questionScore, scoreDiff, validOnlineGuess, scoreOnlineGuess, scoreChoiceGuess, sameStats, hyperDemon, choiceModes, numberChoices, speciesGuessModes, matchesPokemonGuess };
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.PokedexScoring = api;
 })(globalThis);

@@ -31,6 +31,8 @@
   let localDeadline;
   let clockDisplay;
   const roomSessionKey = "pokedex-guesser-online-seat-v1";
+  const roomProtocol = "pokedex-room-v17";
+  const roomVersionError = "Different game versions. Everyone should reload Pokedex Guesser before joining.";
   const listNames = new Intl.ListFormat("en", { type: "conjunction" });
   const recap = new Map();
   let lastEmote = -Infinity;
@@ -631,7 +633,7 @@
     const survival = state.race && state.settings?.modifiers?.includes("hyper-demon");
     $("roundTimer").setAttribute("aria-label", spam ? "Spam Mode time remaining" : "Time remaining");
     updateClock(survival ? undefined : spam ? state.race.matchSecondsLeft : state.doodle?.secondsLeft ?? state.secondsLeft);
-    if (!spam && !survival && room.settings?.turnSeconds === 0 && ["guessing", "picking", "drawing", "describing", "final-guess", "ranking"].includes(room.phase)) {
+    if (!spam && !survival && room.settings?.turnSeconds === 0 && ["guessing", "picking", "drawing", "describing", "phone-guess", "final-guess", "ranking"].includes(room.phase)) {
       $("roundTimer").textContent = "Untimed";
       $("roundTimer").classList.remove("hide");
     }
@@ -639,6 +641,7 @@
       picking: ["Choose Pokémon", "draw"], countdown: ["Get ready", "draw"],
       preview: ["Preview", "draw"], drawing: room.doodle?.drawer && room.doodle.drawer !== room.me ? undefined : ["Draw", "draw"],
       describing: ["Describe", "guess"],
+      "phone-guess": ["Final guess", "guess"],
       "final-guess": ["Final guess", "guess"], ranking: ["Vote", "reveal"]
     }[room.phase];
     if (!loadingClue) {
@@ -668,6 +671,9 @@
         screen("lobbyScreen");
       }
       $("roomCode").textContent = room.code;
+      const meter = $("onlineLarpMeter");
+      meter.querySelector("input").disabled = !host;
+      if (changed || !host) updateLarpMeter(meter, state.larpLevel ?? window.PokedexLarp.defaultLevel);
       $("startOnline").classList.toggle("hide", !host);
       $("copyRoomCode").classList.toggle("hide", !host);
       $("copyRoomLink").classList.toggle("hide", !host);
@@ -991,7 +997,7 @@
   function finishProfileRequest() {
     if (!pendingProfiles || pendingProfiles.peers.size) return;
     clearProfileRequest();
-    action("lock", profile());
+    action("lock", { ...profile(), larpLevel: readLarpLevel($("onlineLarpMeterLevel")) });
   }
 
   function startWithProfiles() {
@@ -1085,15 +1091,15 @@
   }
 
   function acceptConnection(connection) {
-    if (!authority || connection.label !== "pokedex-room-v16") {
+    if (!authority || !/^pokedex-room-v\d+$/.test(connection.label)) {
       connection.close();
       return;
     }
-    acceptLink(handlers => Peer.transport(connection, handlers));
+    acceptLink(handlers => Peer.transport(connection, handlers), connection.label !== roomProtocol ? roomVersionError : "");
   }
 
-  function acceptLink(makePipe) {
-    const reason = links.size >= Room.maxPlayers + 3 ? "This room has too many connection attempts. Try again." : "";
+  function acceptLink(makePipe, rejected) {
+    const reason = rejected || (links.size >= Room.maxPlayers + 3 ? "This room has too many connection attempts. Try again." : "");
     if (reason) {
       const timer = setTimeout(() => pipe.close(), 5000);
       const pipe = makePipe({
@@ -1108,7 +1114,10 @@
     const link = {};
     link.pipe = makePipe({
       open() {},
-      close: () => dropLink(link),
+      close(reason) {
+        dropLink(link);
+        if (reason && !link.member && authority) status(`A player could not connect. ${reason}`);
+      },
       message: message => receiveGuest(link, message)
     });
     links.add(link);
@@ -1119,14 +1128,26 @@
     signaller = peer;
     authority = created;
     seat = { host: true };
+    let reconnectTimer;
+    let reconnectDelay = 1000;
+    peer.on("open", () => {
+      clearTimeout(reconnectTimer);
+      if (signaller === peer && reconnectDelay > 1000) status("Room service reconnected. New players can join.");
+      reconnectDelay = 1000;
+    });
     peer.on("connection", acceptConnection);
     peer.on("disconnected", () => {
-      if (signaller === peer && !peer.destroyed) peer.reconnect();
+      clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(() => {
+        if (signaller === peer && !peer.destroyed && peer.disconnected) peer.reconnect();
+      }, reconnectDelay);
+      reconnectDelay = Math.min(reconnectDelay * 2, 15_000);
     });
     peer.on("error", () => {
       if (signaller === peer) status("New players may be unable to join while the signalling service reconnects.");
     });
     peer.on("close", () => {
+      clearTimeout(reconnectTimer);
       if (signaller === peer) recoverRoom("The room connection closed.");
     });
     setRoomUI(true);
@@ -1173,10 +1194,11 @@
     $("onlineEntryStatus").textContent = "Connecting to the host’s browser…";
     await joinTransport(name, code, token, (handlers, fail) => {
       peer.on("error", error => {
-        if (error.type === "peer-unavailable") fail("Room not found. Check the code and try again.");
-        else fail("Could not connect to the room. Try again.");
+        if (error.type === "peer-unavailable") fail("Room not found. Check the code and whether the host still has the game open.");
+        else if (error.type === "webrtc") fail("WebRTC could not start in this browser. Try joining again.");
+        else fail("Lost contact with the multiplayer room service. Try joining again.");
       });
-    const connection = peer.connect(Peer.roomId(code), { label: "pokedex-room-v16", reliable: true });
+      const connection = peer.connect(Peer.roomId(code), { label: roomProtocol, reliable: true });
       if (!connection) throw new Error("Could not start the connection. Try again.");
       return Peer.transport(connection, handlers);
     }, () => {
@@ -1189,7 +1211,7 @@
     return new Promise((resolve, reject) => {
       const link = { code, fail };
       guest = link;
-      let timer = setTimeout(() => fail("Could not establish a connection to the host."), 25_000);
+      let timer = setTimeout(() => fail("The connection to the host timed out. Keep the host's game open and make sure both players have reloaded the game."), 35_000);
       function fail(text) {
         if (guest !== link || seat) return;
         guest = undefined;
@@ -1297,6 +1319,10 @@
         if (seat) status();
         return;
       } catch (error) {
+        if (error.message === roomVersionError) {
+          disconnect(error.message, true);
+          return;
+        }
         if (error.message === "Your saved seat has expired.") break;
         await new Promise(resolve => setTimeout(resolve, 700 * (attempt + 1)));
       }
@@ -1305,6 +1331,7 @@
   }
 
   function recoverRoom(reason) {
+    checkpointHost();
     const saved = readRoomSession();
     disconnect(reason, Boolean(saved));
     if (saved) restoreRoom(saved);
@@ -1423,8 +1450,9 @@
 
   async function makeClue(state) {
     const kind = state.mode;
+    const roster = playPokemonRoster(state.larpLevel);
     if (Room.doodleModes.has(kind)) {
-      const pool = [...new Map(pokedex.filter(p => p.isDefault ?? p.id === p.speciesId).map(p => [p.display, p])).values()];
+      const pool = [...new Map(roster.map(p => [p.display, p])).values()];
       if (kind === "draw-battle") {
         const pokemon = rand(pool);
         return { options: [pokemon.display], pokemonId: pokemon.id };
@@ -1444,8 +1472,6 @@
       const options = Array.from({ length: count }, takeChoice);
       return { options: options.map(pokemon => pokemon.display), pokemonIds: options.map(pokemon => pokemon.id) };
     }
-    const roster = BASE_FORM_GUESS_MODES.has(kind)
-      ? pokedex.filter(p => p.isDefault ?? p.id === p.speciesId) : pokedex;
     const session = { kind, current: kind === "shiny" ? null : await prepareQuizPokemon(roster, kind, state.settings.choices) };
     if (kind === "specific") session.stat = rand(state.settings.stats);
     let p = session.current;
@@ -1534,7 +1560,7 @@
     if (preparing === key) return;
     preparing = key;
     try {
-      const data = await makeClue({ mode, settings: room.settings });
+      const data = await makeClue({ mode, settings: room.settings, larpLevel: room.larpLevel });
       if (authority !== current || room?.race?.id !== race.id) return;
       Room.act(current.room, current.player, { action: "race-clue", sequence: race.id, index, ...data });
       publish();
@@ -1693,7 +1719,7 @@
     const targetLabel = String(room.clue.label || "");
     game = {
       kind: room.mode, flow: NUMERIC_MODES.has(room.mode) ? "classic" : "guess",
-      roster: BASE_FORM_GUESS_MODES.has(room.mode) ? pokedex.filter(p => p.isDefault ?? p.id === p.speciesId) : pokedex,
+      roster: playPokemonRoster(room.larpLevel),
       players: room.players.map(p => ({ ...p, lives: p.lives === null ? Infinity : p.lives })),
       hyperClockOffset: room.serverNow === undefined ? 0 : Date.now() - room.serverNow,
       survivalTimerPlayer: room.race?.viewing,
@@ -1891,6 +1917,9 @@
     else try { guest.pipe.send({ type: "emote", emote }); } catch (error) { status(error.message); }
   });
   $("onlineRename").addEventListener("submit", event => event.preventDefault());
+  $("onlineLarpMeterLevel").addEventListener("change", event => {
+    if (isHost() && room.phase === "lobby") action("larp-level", { level: readLarpLevel(event.target) });
+  });
   $("lobbyName").addEventListener("input", queueNameUpdate);
   $("lobbyName").addEventListener("compositionend", queueNameUpdate);
   $("startOnline").addEventListener("click", startWithProfiles);

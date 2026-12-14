@@ -436,6 +436,37 @@
     #onlineEntry { margin-top: 14px; }
     #onlineEntry, #playerSetup { max-width: 760px; }
     :is(#onlineEntry, #playerSetup, #gameSetup) > .primary { margin-top: 14px; }
+    .larp-meter { display: grid; gap: 8px; margin-block: 14px 0; max-width: 25rem; }
+    .larp-meter label { display: grid; gap: 4px; font-weight: 700; }
+    .larp-slider { position: relative; display: grid; }
+    .larp-slider::before {
+      --larp-rainbow: linear-gradient(to right, #ef4444, #fb923c, #facc15, #22c55e, #3b82f6, #a855f7);
+      content: "";
+      position: absolute;
+      inset-block: 0;
+      inset-inline: 0;
+      margin-block: auto;
+      height: 8px;
+      border-radius: 999px;
+      background: var(--larp-rainbow) left center / var(--larp-fill, 0%) 100% no-repeat var(--track);
+      pointer-events: none;
+    }
+    .larp-meter input {
+      appearance: none;
+      position: relative;
+      width: 100%;
+      min-height: 32px;
+      margin: 0;
+      padding: 0;
+      background: transparent;
+      accent-color: var(--blue);
+    }
+    .larp-meter input::-webkit-slider-runnable-track { background: transparent; }
+    .larp-meter input::-moz-range-track { background: transparent; }
+    .larp-meter input::-moz-range-progress { background: transparent; }
+    .larp-meter input:enabled { cursor: pointer; }
+    .larp-meter p { margin: 0; color: var(--muted); }
+    .larp-meter output { font-weight: 700; }
     #onlineEntryStatus:empty { display: none; }
     #lobbyProfileStatus:empty { display: none; }
     #onlineEntryStatus { margin: 8px 0 0; }
@@ -1273,7 +1304,7 @@
     #gameScreen #feedback { order: 1; }
     #gameScreen #classicAnswer .row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     #gameScreen .doodle-panel > .doodle-canvas { width: min(100%, 56svh, 640px); }
-    #gameScreen .doodle-panel:has(.doodle-guess) > .doodle-canvas, #gameScreen .doodle-panel > .result-list { order: 1; }
+    #gameScreen[data-round-kind="gartic"] .doodle-panel:has(.doodle-guess) > .doodle-canvas, #gameScreen .doodle-panel > .result-list { order: 1; }
     #gameScreen .doodle-gallery {
       grid-template-columns: none;
       grid-auto-flow: column;
@@ -1845,6 +1876,7 @@
             <input id="lobbyName" maxlength="40" autocomplete="nickname" required>
             <p class="setup-error" id="lobbyProfileStatus" role="status"></p>
           </div>
+          <div data-larp-meter id="onlineLarpMeter"></div>
           <div class="pillbar">
             <button type="button" class="primary danger hide" id="startOnline">Start game</button>
           </div>
@@ -2022,9 +2054,22 @@
           </div>
         </div>
         <div class="row player-names" id="playerNames"></div>
+        <div data-larp-meter id="offlineLarpMeter"></div>
         <button class="primary danger" type="submit">Start game</button>
       </form>
     </section>
+
+    <template id="larpMeterTemplate">
+      <div class="larp-meter">
+        <label>Larp-o-meter
+          <span class="larp-slider">
+            <input type="range" min="0" max="3" step="1" value="0" list="larpMeterStops">
+          </span>
+        </label>
+        <div aria-live="polite"><output>Pokemon player</output><p>for normal people :)</p></div>
+      </div>
+    </template>
+    <datalist id="larpMeterStops"><option value="0"></option><option value="1"></option><option value="2"></option><option value="3"></option></datalist>
 
     <section class="screen" id="setupScreen">
       <div class="topbar">
@@ -3668,9 +3713,11 @@
 [10326,678,"meowstic-female-mega",0,6,["psychic"],"meowstic"]
 ]
   </script>
-  <script src="./static/online-score.js?v=11"></script>
+  <script src="./static/online-score.js?v=12"></script>
+  <script src="./static/larp-roster.js?v=1"></script>
   <script>
-    const { shinyPoints, questionScore, scoreOnlineGuess, scoreChoiceGuess, hyperDemon, choiceModes, numberChoices } = window.PokedexScoring;
+    const { shinyPoints, questionScore, scoreOnlineGuess, scoreChoiceGuess, hyperDemon, choiceModes, numberChoices,
+      speciesGuessModes, matchesPokemonGuess } = window.PokedexScoring;
     const API = "https://pokeapi.co/api/v2";
     const SPRITE_ROOT = "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/";
     const CACHE_KEY = "pokedex-guesser-cache-v5";
@@ -3729,7 +3776,6 @@
     };
     const SECTION_COLUMNS = 5;
     const SECTION_ROWS = 5;
-    const BASE_FORM_GUESS_MODES = new Set(["description", "stats", "question", "number"]);
     const NUMERIC_MODES = new Set(["best", "total", "all", "specific", "height", "weight"]);
     const BEST_STAT_LABEL_PREFIX = "Best battle stat · ";
     const MODE_CATEGORIES = {
@@ -3738,7 +3784,7 @@
         choices: [
           ["draw-battle", "Draw battle", "Draw the same Pokémon and rank each other's drawings."],
           ["gartic", "Gartic.io", "Take turns drawing while everyone else guesses."],
-          ["gartic-phone", "Gartic Phone", "Pass Pokémon prompts around the group and take turns drawing and describing them."]
+          ["gartic-phone", "Gartic Phone", "Pass prompts around the group, then guess which Pokémon started each chain."]
         ]
       },
       battle: {
@@ -4559,6 +4605,24 @@
       $("marathonWeights").querySelector('button[aria-disabled="false"]')?.focus();
     }
 
+    function updateLarpMeter(container, level) {
+      const input = container.querySelector("input");
+      const [name, description] = window.PokedexLarp.levels[level];
+      input.value = window.PokedexLarp.defaultLevel - level;
+      container.style.setProperty("--larp-fill", `${100 * input.valueAsNumber / window.PokedexLarp.defaultLevel}%`);
+      input.setAttribute("aria-valuetext", name);
+      container.querySelector("output").textContent = name;
+      container.querySelector("p").textContent = description;
+    }
+
+    function readLarpLevel(input) {
+      return window.PokedexLarp.defaultLevel - input.valueAsNumber;
+    }
+
+    function playPokemonRoster(level) {
+      return window.PokedexLarp.filterRoster(pokedex, level);
+    }
+
     function startGame() {
       if (!selectedMode) return;
       if (!$("gameSetup").checkValidity()) {
@@ -4578,9 +4642,7 @@
       const marathonWeights = kind === "marathon" ? readMarathonWeights() : undefined;
       if (kind === "marathon" && !marathonWeights) return;
       const flow = NUMERIC_MODES.has(kind) ? "classic" : "guess";
-      const baseFormsOnly = BASE_FORM_GUESS_MODES.has(kind);
-      // Older caches lack isDefault. PokeAPI's default varieties share their species ID.
-      const roster = baseFormsOnly ? pokedex.filter(p => p.isDefault ?? (p.id === p.speciesId)) : pokedex;
+      const roster = playPokemonRoster(readLarpLevel($("offlineLarpMeterLevel")));
       game = {
         flow,
         kind,
@@ -4627,7 +4689,6 @@
       if (game.marathonWeights && !retry) {
         game.kind = window.PokedexRooms.pickMarathonMode(game.marathonWeights, 2);
         game.flow = NUMERIC_MODES.has(game.kind) ? "classic" : "guess";
-        game.roster = BASE_FORM_GUESS_MODES.has(game.kind) ? pokedex.filter(p => p.isDefault ?? p.id === p.speciesId) : pokedex;
       }
       session.current = session.shinyRound = session.section = session.pixelImage = session.question = null;
       session.stat = game.kind === "specific" ? rand(selectedStats) : null;
@@ -4646,7 +4707,7 @@
           session.current = clue.pokemon;
           session.shinyRound = clue.artwork;
         } else if (session.kind === "section" && session.flow === "guess") {
-          const sectionRound = await chooseSectionRound();
+          const sectionRound = await chooseSectionRound(session.roster);
           if (game !== session) return;
           session.current = sectionRound.pokemon;
           session.section = sectionRound.section;
@@ -5002,13 +5063,16 @@
 
     async function prepareQuizPokemon(roster, kind, choices) {
       if (!choices || !["height", "weight", "stats"].includes(kind)) return prepareRoundPokemon(rand(roster), kind);
-      for (const candidate of shuffledChoices(roster).slice(0, 12)) {
-        if (kind === "stats") {
-          const matchingNames = new Set(roster.filter(pokemon => pokemon.id !== candidate.id && matchingStatsRegionAndType(candidate, pokemon))
-            .map(pokemon => pokemon.display));
-          if (matchingNames.size >= choices.count - 1) return prepareRoundPokemon(candidate, kind);
-          continue;
-        }
+      const candidates = shuffledChoices(roster).slice(0, 12);
+      if (kind === "stats") {
+        const withSimilarChoices = candidates.find(candidate => {
+          const matchingSpecies = new Set(roster.filter(pokemon => pokemon.speciesId !== candidate.speciesId &&
+            matchingStatsRegionAndType(candidate, pokemon)).map(pokemon => pokemon.speciesId));
+          return matchingSpecies.size >= choices.count - 1;
+        });
+        return prepareRoundPokemon(withSimilarChoices ?? candidates[0], kind);
+      }
+      for (const candidate of candidates) {
         const pokemon = await prepareRoundPokemon(candidate, kind);
         if (pokemon[kind] > 0) return pokemon;
       }
@@ -5016,7 +5080,7 @@
     }
 
     async function chooseShinyRound(session, previousPokemon) {
-      const candidates = pokedex.filter(pokemon => pokemon.id !== previousPokemon?.id);
+      const candidates = session.roster.filter(pokemon => pokemon.id !== previousPokemon?.id);
       if (!candidates.length && previousPokemon) candidates.push(previousPokemon);
       for (let attempt = 0; attempt < 10 && candidates.length && game === session; attempt++) {
         const [pokemon] = candidates.splice(Math.floor(Math.random() * candidates.length), 1);
@@ -5336,17 +5400,19 @@
       }
 
       const normalise = name => name.toLowerCase().replace(/[^a-z0-9]/g, "");
-      const name = normalise(current.display);
+      const bySpecies = speciesGuessModes.has(kind);
+      const labelFor = pokemon => bySpecies ? pokemon.speciesName || pokemon.display : pokemon.display;
+      const name = normalise(labelFor(current));
       const sharesType = pokemon => pokemon.types.some(type => current.types.includes(type));
-      const seen = new Set([name]);
+      const seen = new Set([bySpecies ? current.speciesId : name]);
       const candidates = shuffledChoices(roster).filter(pokemon => {
-        const label = normalise(pokemon.display);
-        if (pokemon.id === current.id || seen.has(label) || (kind === "number" && pokemon.speciesId === current.speciesId)) return false;
-        seen.add(label);
+        const key = bySpecies ? pokemon.speciesId : normalise(labelFor(pokemon));
+        if (pokemon.id === current.id || seen.has(key)) return false;
+        seen.add(key);
         return true;
       });
       const similarity = pokemon => {
-        const other = normalise(pokemon.display);
+        const other = normalise(labelFor(pokemon));
         let prefix = 0;
         while (prefix < name.length && name[prefix] === other[prefix]) prefix++;
         return 4 * prefix + 6 * Number(sharesType(pokemon)) + 3 * Number(choiceRegion(pokemon) === choiceRegion(current))
@@ -5364,19 +5430,25 @@
           + 8 * Math.abs(Math.log((pokemon.height + .1) / (current.height + .1)))
           + 8 * Math.abs(Math.log((pokemon.weight + .1) / (current.weight + .1)));
         const closest = verified.sort((a, b) => distance(a) - distance(b)).slice(0, count + 2);
-        if (closest.length < count - 1) throw new Error("Could not find enough matching stat choices.");
         distractors = shuffledChoices(closest);
+        if (distractors.length < count - 1) {
+          const used = new Set(distractors.map(pokemon => pokemon.speciesId));
+          const remaining = candidates.filter(pokemon => !used.has(pokemon.speciesId));
+          remaining.sort((a, b) => similarity(b) - similarity(a));
+          distractors.push(...remaining.slice(0, count - 1 - distractors.length));
+        }
       } else {
         const distance = pokemon => Math.abs(pokemon.speciesId - current.speciesId);
         candidates.sort(kind === "number" ? (a, b) => distance(a) - distance(b) : (a, b) => similarity(b) - similarity(a));
         distractors = shuffledChoices(candidates.slice(0, count + 4));
       }
       const unique = [...new Map(distractors.map(pokemon => [pokemon.id, pokemon])).values()];
-      return shuffledChoices([current, ...unique.slice(0, count - 1)]).map(({ id, speciesId, display }) => ({ id, speciesId, label: display }));
+      return shuffledChoices([current, ...unique.slice(0, count - 1)]).map(pokemon =>
+        ({ id: pokemon.id, speciesId: pokemon.speciesId, label: labelFor(pokemon) }));
     }
 
-    async function chooseSectionRound() {
-      const shuffled = pokedex.slice().sort(() => Math.random() - .5);
+    async function chooseSectionRound(roster) {
+      const shuffled = shuffledChoices(roster);
       let fallback;
       for (const pokemon of shuffled.slice(0, 12)) {
         const detail = await prepareRoundPokemon(pokemon, "section").catch(() => null);
@@ -5927,7 +5999,7 @@
     }
 
     function hiddenNamePattern(pokemon, revealedCount) {
-      const letters = pokemon.display.split("");
+      const letters = (pokemon.speciesName || pokemon.display).split("");
       let count = 0;
       return letters.map(char => {
         if (!/[A-Za-z]/.test(char)) return char;
@@ -5947,7 +6019,7 @@
       if (action === "guess") {
         const guess = game.answerChoices ? selectedAnswerChoice() : resolvePokemonGuess();
         if (!guess) return badInput(game.answerChoices ? "Select an answer first." : "Choose a Pokemon from the search list.");
-        const correct = guess.id === game.current.id;
+        const correct = matchesPokemonGuess("question", game.current, guess);
         const points = correct ? questionScore(state.turn) : 0;
         const lose = !correct && state.turn >= 10;
         const message = correct ? "Correct guess." : `Guessed ${escapeHtml(guess.display)}.`;
@@ -6024,7 +6096,7 @@
     function submitName(choice) {
       const guess = choice ? { ...choice, display: choice.label } : resolvePokemonGuess();
       if (!guess) return badInput("Choose a Pokemon from the search list.");
-      const correct = guess.id === game.current.id;
+      const correct = matchesPokemonGuess(game.kind, game.current, guess);
       if (game.kind === "number") {
         const diff = Math.abs(guess.speciesId - game.current.speciesId);
         const exact = diff === 0;
@@ -6238,7 +6310,7 @@
       if (dexNumber === null) return findPokemonByName(value);
       if (game.kind === "number") return null;
       const matches = game.roster.filter(p => p.speciesId === dexNumber);
-      return matches.length === 1 ? matches[0] : null;
+      return speciesGuessModes.has(game.kind) ? matches[0] : matches.length === 1 ? matches[0] : null;
     }
 
     function updateSuggestions() {
@@ -6366,6 +6438,15 @@
       screen("menuScreen");
     });
     $("playerMode").addEventListener("change", renderPlayerNames);
+    for (const meter of document.querySelectorAll("[data-larp-meter]")) {
+      meter.append($("larpMeterTemplate").content.cloneNode(true));
+      const input = meter.querySelector("input");
+      input.id = `${meter.id}Level`;
+      const output = meter.querySelector("output");
+      output.htmlFor.add(input.id);
+      updateLarpMeter(meter, window.PokedexLarp.defaultLevel);
+      input.addEventListener("input", () => updateLarpMeter(meter, readLarpLevel(input)));
+    }
     $("modeBack").addEventListener("click", () => {
       if (window.OnlineGame?.active()) return window.OnlineGame.backToLobby();
       if (window.confirm("Go back to player setup?")) screen("playersScreen");
@@ -6491,10 +6572,10 @@
   </script>
   <div class="emote-stream" id="emoteStream" aria-live="polite"></div>
   <script src="./static/invite-qr.js?v=2"></script>
-  <script src="./static/online-webrtc.js?v=2"></script>
+  <script src="./static/online-webrtc.js?v=3"></script>
   <script src="./static/emotes.js?v=15"></script>
-  <script src="./static/online-room.js?v=46"></script>
-  <script src="./static/online-doodle.js?v=16"></script>
-  <script src="./static/online.js?v=62"></script>
+  <script src="./static/online-room.js?v=48"></script>
+  <script src="./static/online-doodle.js?v=18"></script>
+  <script src="./static/online.js?v=66"></script>
 </body>
 </html>
