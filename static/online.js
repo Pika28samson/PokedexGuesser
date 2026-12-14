@@ -631,17 +631,18 @@
     const survival = state.race && state.settings?.modifiers?.includes("hyper-demon");
     $("roundTimer").setAttribute("aria-label", spam ? "Spam Mode time remaining" : "Time remaining");
     updateClock(survival ? undefined : spam ? state.race.matchSecondsLeft : state.doodle?.secondsLeft ?? state.secondsLeft);
-    if (!spam && !survival && room.settings?.turnSeconds === 0 && ["guessing", "picking", "drawing", "final-guess", "ranking"].includes(room.phase)) {
+    if (!spam && !survival && room.settings?.turnSeconds === 0 && ["guessing", "picking", "drawing", "describing", "final-guess", "ranking"].includes(room.phase)) {
       $("roundTimer").textContent = "Untimed";
       $("roundTimer").classList.remove("hide");
     }
     const phase = {
       picking: ["Choose Pokémon", "draw"], countdown: ["Get ready", "draw"],
       preview: ["Preview", "draw"], drawing: room.doodle?.drawer && room.doodle.drawer !== room.me ? undefined : ["Draw", "draw"],
+      describing: ["Describe", "guess"],
       "final-guess": ["Final guess", "guess"], ranking: ["Vote", "reveal"]
     }[room.phase];
     if (!loadingClue) {
-      const inRound = phase || ["guessing", "drawing", "reveal"].includes(room.phase);
+      const inRound = phase || room.doodle?.phone || ["guessing", "drawing", "reveal"].includes(room.phase);
       showRoundMode(inRound ? room.mode : null);
       $("onlinePhase").classList.toggle("hide", !phase);
       if (inRound) $("roundTitle").textContent = `Round ${room.number}`;
@@ -651,7 +652,7 @@
       }
     }
     if (newRace || (!room.race && changed && room.phase === "preparing" && room.number === 1)) recap.clear();
-    if (room.phase === "reveal" && !room.race?.spectating && !recap.has(room.sequence)) rememberRound();
+    if (room.phase === "reveal" && !room.doodle?.phone && !room.race?.spectating && !recap.has(room.sequence)) rememberRound();
     const host = isHost();
     $("spectatorControls").classList.toggle("hide", !room.race?.spectating);
     if (room.race) {
@@ -719,16 +720,18 @@
         const players = room.players.filter(player => !player.departed);
         showMarathonSetup(room.matchMode, true, room.settings?.marathonWeights, players.length,
           room.matchMode === "marathon" ? room.settings?.modifiers : undefined, room.settings?.spamMinutes, room.settings?.choices, players,
-          room.settings?.showReference);
+          room.settings?.referencePlayers ?? room.settings?.showReference);
         if (room.settings) {
           $("startingLives").value = room.settings.lives;
           $("roundLimit").value = room.settings.rounds;
           $("turnSeconds").value = room.settings.turnSeconds;
         }
+        if (room.matchMode === Room.phoneMode) $("roundLimit").value = 1;
         screen("setupScreen");
       } else if (room.phase === "setup") {
         const players = room.players.filter(player => !player.departed);
-        renderChoicePlayers(players);
+        renderSetupPlayers("choicePlayers", players);
+        renderSetupPlayers("referencePlayers", players);
         if (room.matchMode === "marathon") updateMarathonOdds(players.length);
       }
       if (room.phase === "preparing") {
@@ -745,8 +748,10 @@
       $("quizLayout").classList.add("hide");
       $("doodlePanel").classList.remove("hide");
       if (currentScreen() !== "gameScreen") screen("gameScreen");
+      $("homeBtn").classList.toggle("hide", !host || room.phase === "finished");
       const active = room.doodle.drawer || room.me;
       game = {
+        unscored: Boolean(room.doodle.phone),
         players: room.players.map(player => ({ ...player, lives: room.mode === "gartic" && !player.hyper ? Infinity : player.lives ?? Infinity })),
         hyperClockOffset: room.serverNow === undefined ? 0 : Date.now() - room.serverNow,
         active: room.players.findIndex(player => player.id === active), roundResults: [],
@@ -754,6 +759,7 @@
       };
       renderHud();
       doodle.render(room);
+      return;
     } else if (room.phase === "guessing" || room.phase === "reveal") {
       if (changed) status();
       doodle.reset();
@@ -948,7 +954,7 @@
 
   function sendInk(sequence, update) {
     if (!seat || room.sequence !== sequence || room.phase !== "drawing") return;
-    const payload = { action: "ink", sequence, ...update };
+    const payload = { action: "ink", sequence, step: room.doodle?.phone?.step, ...update };
     if (authority) {
       const phase = authority.room.phase;
       try {
@@ -1079,7 +1085,7 @@
   }
 
   function acceptConnection(connection) {
-    if (!authority || connection.label !== "pokedex-room-v15") {
+    if (!authority || connection.label !== "pokedex-room-v16") {
       connection.close();
       return;
     }
@@ -1170,7 +1176,7 @@
         if (error.type === "peer-unavailable") fail("Room not found. Check the code and try again.");
         else fail("Could not connect to the room. Try again.");
       });
-    const connection = peer.connect(Peer.roomId(code), { label: "pokedex-room-v15", reliable: true });
+    const connection = peer.connect(Peer.roomId(code), { label: "pokedex-room-v16", reliable: true });
       if (!connection) throw new Error("Could not start the connection. Try again.");
       return Peer.transport(connection, handlers);
     }, () => {
@@ -1423,16 +1429,20 @@
         const pokemon = rand(pool);
         return { options: [pokemon.display], pokemonId: pokemon.id };
       }
-      const count = 4;
+      const members = kind === Room.phoneMode ? state.players.filter(player => !player.departed) : [];
+      const count = Room.doodleChoiceCount * (members.length || 1);
       if (pool.length < count) throw new Error("The Pokémon roster is too small.");
-      const options = [];
-      const pokemonIds = [];
-      while (options.length < count) {
-        const [pokemon] = pool.splice(Math.floor(Math.random() * pool.length), 1);
-        options.push(pokemon.display);
-        pokemonIds.push(pokemon.id);
+      const takeChoice = () => pool.splice(Math.floor(Math.random() * pool.length), 1)[0];
+      if (kind === Room.phoneMode) {
+        const offers = Object.fromEntries(members.map(({ id }) => [id,
+          Array.from({ length: Room.doodleChoiceCount }, () => {
+            const pokemon = takeChoice();
+            return { name: pokemon.display, id: pokemon.id };
+          })]));
+        return { offers };
       }
-      return { options, pokemonIds };
+      const options = Array.from({ length: count }, takeChoice);
+      return { options: options.map(pokemon => pokemon.display), pokemonIds: options.map(pokemon => pokemon.id) };
     }
     const roster = BASE_FORM_GUESS_MODES.has(kind)
       ? pokedex.filter(p => p.isDefault ?? p.id === p.speciesId) : pokedex;
@@ -1762,11 +1772,13 @@
   function showFinal() {
     doodle.reset();
     game = undefined;
-    const players = room.players.filter(player => room.finishers?.includes(player.id) ?? !player.departed).sort(hyperDemon.compareResults);
+    const phone = room.matchMode === Room.phoneMode;
+    const players = phone ? [] : room.players.filter(player => room.finishers?.includes(player.id) ?? !player.departed).sort(hyperDemon.compareResults);
     const winners = players.filter(player => hyperDemon.compareResults(player, players[0]) === 0);
-    $("gameOverTitle").textContent = "Group recap";
-    renderRecap(winners);
-    renderSurvivalGraph(room.players);
+    $("gameOverTitle").textContent = phone ? "Gartic Phone ended" : "Group recap";
+    if (phone) $("onlineRecap").classList.add("hide");
+    else renderRecap(winners);
+    renderSurvivalGraph(phone ? [] : room.players);
     $("finalScores").innerHTML = players.map(player =>
       `<div class="answer-row"${winners.includes(player) ? ' data-player-glow="leader"' : ""}><div class="result-line"><strong>${avatarMarkup(player)}${escapeHtml(player.name)}${winners.includes(player) ? `${winnerCrown("Winner")} · Winner` : ""}</strong>
         <span class="result-points">${player.score} pts</span></div>${player.hyper ? `<p class="result-message">${survivalSummary(player)}</p>` : ""}</div>`).join("");
@@ -1835,7 +1847,7 @@
   }
 
   function leaveGame() {
-    if (!isHost() || !(room.doodle || ["preparing", "guessing", "reveal"].includes(room.phase))) return;
+    if (!isHost() || room.phase === "finished" || !(room.doodle || ["preparing", "guessing", "reveal"].includes(room.phase))) return;
     if (window.confirm("End this game and show the results? The room will stay open.")) {
       return action("end", { sequence: room.race?.id ?? room.sequence });
     }
@@ -1912,10 +1924,16 @@
         $("choicePlayers").querySelector("input")?.focus();
         return;
       }
-      return action("setup", { lives: $("startingLives").valueAsNumber, rounds: $("roundLimit").disabled ? 0 : $("roundLimit").valueAsNumber,
+      const referencePlayers = readReferencePlayers();
+      if (referencePlayers && !referencePlayers.length) {
+        $("referencePlayerError").classList.remove("hide");
+        $("referencePlayers").querySelector("input")?.focus();
+        return;
+      }
+      return action("setup", { lives: $("startingLives").disabled ? undefined : $("startingLives").valueAsNumber,
+        rounds: $("roundLimit").disabled ? 0 : $("roundLimit").valueAsNumber,
         turnSeconds: $("turnSeconds").disabled ? 0 : $("turnSeconds").valueAsNumber, marathonWeights: weights, modifiers: readMarathonModifiers(),
-        spamMinutes: $("spamMinutes").disabled ? undefined : $("spamMinutes").valueAsNumber, choices,
-        showReference: !$("showDrawReference").disabled && $("showDrawReference").checked });
+        spamMinutes: $("spamMinutes").disabled ? undefined : $("spamMinutes").valueAsNumber, choices, referencePlayers });
     },
     mode: (mode, stats) => action("mode", { mode, stats }),
     voteForMode: mode => room?.phase === "modes" && !isHost() && action("mode-vote", { mode }),

@@ -284,7 +284,7 @@
     #marathonSetup legend { padding: 0 6px; font-weight: 700; }
     #marathonFrequencyPanel > summary { cursor: pointer; }
     #marathonFrequencyPanel[open] > summary { margin-bottom: 10px; }
-    #choicePlayerSettings { margin-top: 8px; display: grid; gap: 5px; }
+    :is(#choicePlayerSettings, #referencePlayerSettings) { margin-top: 8px; display: grid; gap: 5px; }
     #choiceCountField { margin-top: 8px; max-width: 170px; }
     .choice-answers { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 116px), 1fr)); gap: 6px; }
     .choice-answers button[aria-pressed="true"] { background: var(--active-bg); color: var(--active-ink); border-color: var(--blue); }
@@ -896,6 +896,13 @@
     .doodle-gallery { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr)); gap: 12px; }
     .doodle-gallery article { display: grid; align-content: start; gap: 8px; }
     .doodle-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 8px; }
+    .phone-prompt, .phone-chain li { overflow-wrap: anywhere; }
+    .phone-description { display: grid; gap: 8px; width: min(100%, 640px); }
+    .phone-description textarea { width: 100%; font: inherit; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--field); color: inherit; resize: vertical; }
+    .phone-description button { justify-self: start; }
+    .phone-chain { display: grid; gap: 10px; width: min(100%, 640px); margin: 0; padding-inline-start: 26px; }
+    .phone-chain li { padding: 10px; border: 1px solid var(--line); border-radius: 10px; }
+    .phone-chain li > :is(p, canvas) { margin-top: 6px; }
     .doodle-guess { display: flex; flex-wrap: wrap; gap: 8px; }
     .doodle-guess .autocomplete { flex: 1 1 180px; }
     .doodle-guess-feed { order: 2; width: min(100%, 640px); min-width: 0; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--field); }
@@ -2082,7 +2089,12 @@
           </div>
           <div class="hide" id="drawReferenceField">
             <label><input type="checkbox" id="showDrawReference" disabled> Show reference</label>
-            <p>Keep the Pokémon artwork visible while drawing in Draw Battle.</p>
+            <p>Keep the Pokémon artwork visible while selected players are drawing.</p>
+            <div class="hide" id="referencePlayerSettings" role="group" aria-label="Players with a drawing reference">
+              <strong>Players with a drawing reference</strong>
+              <div id="referencePlayers"></div>
+              <p id="referencePlayerError" class="setup-error hide" role="alert">Select at least one player.</p>
+            </div>
           </div>
         </fieldset>
         <button class="primary" type="submit">Start game</button>
@@ -3725,7 +3737,8 @@
         title: "Doodle",
         choices: [
           ["draw-battle", "Draw battle", "Draw the same Pokémon and rank each other's drawings."],
-          ["gartic", "Gartic", "Take turns drawing while everyone else guesses."]
+          ["gartic", "Gartic.io", "Take turns drawing while everyone else guesses."],
+          ["gartic-phone", "Gartic Phone", "Pass Pokémon prompts around the group and take turns drawing and describing them."]
         ]
       },
       battle: {
@@ -4378,27 +4391,34 @@
     }
 
     const marathonLabels = { shadow: "Silhouette", best: "Best stat", specific: "Specific stat", stats: "Guess by stats", shiny: "Shiny", measurements: "Height or weight",
-      pixel: "Pixelated", number: "Pokédex number", description: "Description", "draw-battle": "Draw Battle", gartic: "Gartic" };
+      pixel: "Pixelated", number: "Pokédex number", description: "Description", "draw-battle": "Draw Battle", gartic: "Gartic.io" };
 
     let marathonPlayerCount = 1;
+    let setupKind;
 
     function readMarathonModifiers() {
       const field = $("marathonModifiers");
-      return field.disabled ? [] : [...field.querySelectorAll('input[type="checkbox"]:checked:not(:disabled):not([data-choice-player], #showDrawReference)')].map(input => input.value);
+      return field.disabled ? [] : [...field.querySelectorAll('input[type="checkbox"][value]:checked:not(:disabled):not([data-setup-player])')].map(input => input.value);
     }
 
     function individualMarathonModifier(modifiers = readMarathonModifiers()) {
       return modifiers.find(modifier => modifier === "spam" || modifier === "hyper-demon");
     }
 
-    function renderChoicePlayers(players, selected) {
-      const container = $("choicePlayers");
+    function renderSetupPlayers(containerId, players, selected) {
+      const container = $(containerId);
       const current = [...container.querySelectorAll("input")];
       if (selected === undefined && current.length === players.length && current.every((input, i) => input.value === players[i].id)) return;
       const beenUnchecked = new Set(current.filter(input => !input.checked).map(input => input.value));
       container.innerHTML = players.map(({ id, name }) =>
-        `<label><input type="checkbox" data-choice-player value="${escapeHtml(id)}" ${(selected ? selected.includes(id) : !beenUnchecked.has(id)) ? "checked" : ""}> ${escapeHtml(name)}</label>`
+        `<label><input type="checkbox" data-setup-player value="${escapeHtml(id)}" ${(selected ? selected.includes(id) : !beenUnchecked.has(id)) ? "checked" : ""}> ${escapeHtml(name)}</label>`
       ).join("");
+    }
+
+    function readReferencePlayers() {
+      const toggle = $("showDrawReference");
+      if (toggle.disabled || !toggle.checked) return;
+      return [...$("referencePlayers").querySelectorAll("input:checked")].map(input => input.value);
     }
 
     function readChoiceSettings() {
@@ -4421,20 +4441,26 @@
       $("choiceCount").disabled = !choices;
       $("choicePlayerSettings").classList.toggle("hide", !online || !choices);
       $("choicePlayerError").classList.add("hide");
-      for (const id of ["startingLives", "roundLimit"]) $(id).disabled = individual;
+      $("referencePlayerSettings").classList.toggle("hide", $("showDrawReference").disabled || !$("showDrawReference").checked);
+      $("referencePlayerError").classList.add("hide");
+      const phone = setupKind === window.PokedexRooms.phoneMode;
+      $("startingLivesField").classList.toggle("hide", phone);
+      $("startingLives").disabled = phone || individual;
+      $("roundLimit").disabled = individual;
       $("spamMinutesField").classList.toggle("hide", !spam);
       $("spamMinutes").disabled = !spam;
       $("turnTimeField").classList.toggle("hide", !online);
       $("turnSeconds").disabled = !online || individual;
     }
 
-    function showMarathonSetup(kind, online, saved, players = 1, modifiers = [], spamMinutes, choiceSettings, members = [], showReference = false) {
+    function showMarathonSetup(kind, online, saved, players = 1, modifiers = [], spamMinutes, choiceSettings, members = [], referencePlayers) {
+      setupKind = kind;
       const field = $("marathonSetup");
       field.classList.toggle("hide", kind !== "marathon");
       field.disabled = kind !== "marathon";
       const modifierField = $("marathonModifiers");
       const supportsChoices = kind === "marathon" || choiceModes.has(kind);
-      const supportsReference = online && (kind === "draw-battle" || kind === "marathon");
+      const supportsReference = online && window.PokedexRooms.referenceModes.has(kind);
       modifierField.disabled = !supportsChoices && !supportsReference;
       modifierField.classList.toggle("hide", modifierField.disabled);
       $("marathonFrequencyPanel").open = false;
@@ -4442,7 +4468,7 @@
       $("individualModifiers").classList.toggle("hide", !individual);
       for (const input of $("individualModifiers").querySelectorAll('input[type="checkbox"]')) input.disabled = !individual;
       $("counterattackField").classList.toggle("hide", !online || field.disabled);
-      for (const input of modifierField.querySelectorAll('input[type="checkbox"]:not([data-choice-player])')) {
+      for (const input of modifierField.querySelectorAll('input[type="checkbox"]:not([data-setup-player])')) {
         input.checked = modifiers.includes(input.value) && (individual || !$("individualModifiers").contains(input));
       }
       $("multipleChoiceField").classList.toggle("hide", !supportsChoices);
@@ -4450,10 +4476,11 @@
       $("multipleChoiceModifier").checked = supportsChoices && Boolean(choiceSettings || modifiers.includes("multiple-choice"));
       $("drawReferenceField").classList.toggle("hide", !supportsReference);
       $("showDrawReference").disabled = !supportsReference;
-      $("showDrawReference").checked = supportsReference && showReference;
+      $("showDrawReference").checked = supportsReference && Boolean(referencePlayers);
       if (spamMinutes !== undefined) $("spamMinutes").value = spamMinutes;
       $("choiceCount").value = choiceSettings?.count ?? 4;
-      renderChoicePlayers(members, choiceSettings?.players ?? null);
+      renderSetupPlayers("choicePlayers", members, choiceSettings?.players ?? null);
+      renderSetupPlayers("referencePlayers", members, Array.isArray(referencePlayers) ? referencePlayers : null);
       updateMarathonModifiers();
       if (kind !== "marathon") return;
       const preferences = storedMarathonWeights();
@@ -4699,7 +4726,7 @@
     }
 
     function updateHudCrowns(now) {
-      if (!game || game.players.length < 2) return;
+      if (!game || game.unscored || game.players.length < 2) return;
       const leaders = hudLeaders(game.players, now);
       const seenAt = performance.now();
       const hyperMode = game.players.some(player => player.hyper);
@@ -4760,21 +4787,21 @@
       const counterAttack = game.players.some(player => player.counter);
       const now = Date.now() - (game.hyperClockOffset ?? 0);
       $("hud").innerHTML = game.players.map((player, index) => {
-        const eliminated = player.lives === 0;
-        const active = !eliminated && !game.awaitingNext && index === game.active;
+        const eliminated = !game.unscored && player.lives === 0;
+        const active = !game.unscored && !eliminated && !game.awaitingNext && index === game.active;
         const next = !eliminated && index === nextPlayer;
         const locked = (!game.awaitingNext || nextPlayer !== undefined) && game.roundResults.some(result => result.playerIndex === index);
         const style = eliminated ? "eliminated" : active ? "active-turn" : next ? "next-turn" : "";
         const status = eliminated ? "Eliminated" : active ? "Playing" : next ? "Up next" : locked ? "Guess locked" : "";
-        const lives = !player.hyper && Number.isFinite(player.lives) ? `${player.lives} ${player.lives === 1 ? "life" : "lives"}` : "";
+        const lives = !game.unscored && !player.hyper && Number.isFinite(player.lives) ? `${player.lives} ${player.lives === 1 ? "life" : "lives"}` : "";
         const playerState = counterAttack ? (active ? "Playing" : "") : [lives, status].filter(Boolean).join(" · ");
         return `<div class="statbox ${style}"${player.counter ? ` data-counter-player="${index}"` : ""}>
           <div class="hud-player-name">
             <span>${window.OnlineGame?.avatarMarkup(player) || ""}${escapeHtml(player.name)}</span>
-            ${winnerCrown("Leading", true, true)}
-            <small class="crown-loss" aria-hidden="true" hidden>👑</small>
+            ${game.unscored ? "" : `${winnerCrown("Leading", true, true)}
+              <small class="crown-loss" aria-hidden="true" hidden>👑</small>`}
           </div>
-          <strong${player.hyper ? ` data-survival-points="${index}"` : ""}>${player.score} pts</strong>
+          ${game.unscored ? "" : `<strong${player.hyper ? ` data-survival-points="${index}"` : ""}>${player.score} pts</strong>`}
           ${player.hyper && !eliminated ? `<small class="survival-rate" data-survival-rate="${index}"></small>` : ""}
           ${player.counter ? `<canvas class="counter-card-lightning" aria-hidden="true"></canvas>` : ""}
           <p class="player-state round-player-state" title="${playerState}">${playerState}</p>
@@ -6466,8 +6493,8 @@
   <script src="./static/invite-qr.js?v=2"></script>
   <script src="./static/online-webrtc.js?v=2"></script>
   <script src="./static/emotes.js?v=15"></script>
-  <script src="./static/online-room.js?v=45"></script>
-  <script src="./static/online-doodle.js?v=15"></script>
-  <script src="./static/online.js?v=61"></script>
+  <script src="./static/online-room.js?v=46"></script>
+  <script src="./static/online-doodle.js?v=16"></script>
+  <script src="./static/online.js?v=62"></script>
 </body>
 </html>

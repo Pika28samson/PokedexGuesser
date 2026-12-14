@@ -1,13 +1,13 @@
-const SHELL_CACHE = "pokedex-guesser-shell-v117";
+const SHELL_CACHE = "pokedex-guesser-shell-v118";
 const OFFLINE_CACHE = "pokedex-guesser-offline-v1";
 const appUrl = self.registration.scope;
 const shellUrls = [
   "./",
   "./static/online-score.js?v=11",
-  "./static/online.js?v=61",
-  "./static/online-room.js?v=45",
+  "./static/online.js?v=62",
+  "./static/online-room.js?v=46",
   "./static/online-webrtc.js?v=2",
-  "./static/online-doodle.js?v=15",
+  "./static/online-doodle.js?v=16",
   "./static/invite-qr.js?v=2",
   "./static/emotes.js?v=15",
   "./static/emote_king_thumbs_up_01.webp",

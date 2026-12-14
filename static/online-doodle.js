@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const { garticMinimumPoints, inkColours } = window.PokedexRooms;
+  const { garticMinimumPoints, inkColours, maxPhoneDescription } = window.PokedexRooms;
   const colourNames = ["Black", "White", "Red", "Orange", "Yellow", "Green", "Blue", "Purple", "Pink", "Brown"];
   const canvasMarkup = `<canvas class="doodle-canvas" width="640" height="400" aria-label="Pokémon drawing"></canvas>`;
 
@@ -252,7 +252,7 @@
       if (submitting) return false;
       const current = view;
       submitting = true;
-      try { return await action(name, { sequence: state.sequence, ...details }); }
+      try { return await action(name, { sequence: state.sequence, step: state.doodle.phone?.step, ...details }); }
       finally { if (view === current) submitting = false; }
     }
 
@@ -290,12 +290,14 @@
 
     function showDrawing() {
       const { gartic, draw, guess } = permissions();
+      const phone = state.doodle.phone;
       const final = state.phase === "final-guess";
       const showReference = draw && state.doodle.showReference;
       const clearDialog = draw ? drawingConfirmation("doodleClear", "Clear your drawing?",
         "This will erase the entire canvas.", "Clear drawing", "danger") : "";
       const readyDialog = draw && !gartic ? drawingConfirmation("doodleReady", "Submit your drawing?",
-        "Your drawing will be locked for this round.", "Confirm ready", "primary") : "";
+        phone ? "The next player will get this drawing." : "Your drawing will be locked for this round.",
+        "Confirm ready", "primary") : "";
       const guessForm = guess ? `<form class="doodle-guess">
           <div class="autocomplete"><input maxlength="80" autocomplete="off" autocapitalize="none" aria-label="Search Pokémon" placeholder="Search by Pokémon name or Pokédex number" required>
           <div class="suggestions"></div></div><button class="primary">${final ? "Submit final guess" : "Guess"}</button>
@@ -303,8 +305,9 @@
       const announcement = final && state.doodle.firstGuesser
         ? `<p class="doodle-announcement" role="alert">${escapeHtml(playerName(state.doodle.firstGuesser))} guessed the Pokémon!</p>`
         : "";
-      panel.innerHTML = `<h3>${final ? "Final guess" : gartic ? draw ? `Draw ${escapeHtml(state.doodle.prompt)}` : `${escapeHtml(playerName(state.doodle.drawer))} is drawing`
+      panel.innerHTML = `<h3>${phone ? "Draw the prompt" : final ? "Final guess" : gartic ? draw ? `Draw ${escapeHtml(state.doodle.prompt)}` : `${escapeHtml(playerName(state.doodle.drawer))} is drawing`
         : `Draw ${escapeHtml(state.doodle.prompt)}${showReference ? "" : " from memory"}`}</h3>
+        ${phone && draw ? `<p class="phone-prompt">${escapeHtml(state.doodle.prompt || "The previous player left this prompt blank. Draw whatever comes to mind.")}</p>` : ""}
         ${announcement}${final && guess ? `<p>You have one final guess before the timer runs out.</p>${guessForm}` : ""}
         ${gartic && state.doodle.drawer !== state.me && state.doodle.participants.includes(state.me) ? '<p class="doodle-guess-count" role="status"></p>' : ""}
         ${showReference ? referenceArtwork() : ""}
@@ -419,10 +422,69 @@
 
     function showChoices() {
       const options = state.doodle.options;
-      panel.innerHTML = options ? `<h3>Choose a Pokémon to draw</h3><div class="doodle-options">${options.map((name, i) =>
+      const waiting = state.doodle.phone ? "Players are choosing a Pokémon"
+        : `${escapeHtml(playerName(state.doodle.drawer))} is choosing a Pokémon`;
+      panel.innerHTML = options ? `<h3>${state.doodle.phone ? "Choose a Pokémon for the next player" : "Choose a Pokémon to draw"}</h3><div class="doodle-options">${options.map((name, i) =>
         `<button type="button" data-choice="${i}">${escapeHtml(name)}</button>`).join("")}</div>`
-        : `<h3>${escapeHtml(playerName(state.doodle.drawer))} is choosing a Pokémon</h3>`;
+        : `<h3>${waiting}</h3>`;
       for (const button of panel.querySelectorAll("[data-choice]")) button.addEventListener("click", () => send("pick-doodle", { choice: Number(button.dataset.choice) }));
+    }
+
+    function showPhoneDescription() {
+      if (!state.doodle.participants.includes(state.me)) {
+        panel.innerHTML = "<h3>Players are describing their drawings</h3>";
+        return;
+      }
+      const strokes = state.doodle.drawings?.[state.doodle.phone.drawing];
+      panel.innerHTML = `<h3>Describe the drawing</h3>
+        ${strokes?.length ? canvasMarkup : "<p>The previous player left the drawing blank.</p>"}
+        <form class="phone-description">
+          <label for="phoneDescription">Describe what you see in one sentence.</label>
+          <textarea id="phoneDescription" rows="2" maxlength="${maxPhoneDescription}" required></textarea>
+          <button type="submit" class="primary">Send description</button>
+        </form>`;
+      if (strokes?.length) paint(panel.querySelector("canvas"), strokes);
+      panel.querySelector("form").addEventListener("submit", event => {
+        event.preventDefault();
+        const input = $("phoneDescription");
+        const description = input.value.trim();
+        if (!description) {
+          input.focus();
+          return;
+        }
+        send("describe-phone", { description });
+      });
+    }
+
+    function showPhoneAlbum() {
+      const { chains } = state.doodle.phone;
+      const owners = Object.keys(chains).filter(id => chains[id].length);
+      panel.innerHTML = `<h3>Gartic Phone chains</h3>
+        ${owners.length ? `<div class="field"><label for="phoneChainSelect">Choose a chain</label>
+          <select id="phoneChainSelect">${owners.map(id => `<option value="${id}"${id === state.me ? " selected" : ""}>${escapeHtml(playerName(id))}'s chain</option>`).join("")}</select>
+        </div><ol class="phone-chain"></ol>` : "<p>No prompts were submitted.</p>"}
+        ${isHost() ? state.phase === "finished" ? `<div class="doodle-toolbar">
+          <button type="button" class="primary" id="phoneAgain">Play again</button>
+          <button type="button" id="phoneModes">Another mode</button>
+        </div>` : '<button type="button" class="primary" id="phoneNext">Next round</button>' : ""}`;
+      const select = $("phoneChainSelect");
+      function renderChain() {
+        const list = panel.querySelector(".phone-chain");
+        const chain = chains[select.value];
+        list.innerHTML = chain.map(({ author, drawing, text }, index) => `<li>
+          <strong>${index === 0 ? "Pokémon picked by" : drawing ? "Drawn by" : "Described by"} ${escapeHtml(playerName(author))}</strong>
+          ${drawing && state.doodle.drawings?.[drawing]?.length ? canvasMarkup
+          : `<p>${escapeHtml(text ?? (drawing ? "No drawing submitted." : "No description submitted."))}</p>`}</li>`).join("");
+        for (const [index, entry] of chain.entries()) {
+          const picture = list.children[index].querySelector("canvas");
+          if (picture) paint(picture, state.doodle.drawings[entry.drawing]);
+        }
+      }
+      select?.addEventListener("change", renderChain);
+      if (select) renderChain();
+      $("phoneAgain")?.addEventListener("click", () => send("again"));
+      $("phoneModes")?.addEventListener("click", () => send("modes"));
+      $("phoneNext")?.addEventListener("click", () => send("next"));
     }
 
     function gallery(ids, voting) {
@@ -542,7 +604,8 @@
 
     function render(nextState) {
       const ids = nextState.doodle.gallery || [];
-      const nextView = `${nextState.sequence}:${nextState.phase}:${ids.join(",")}:${nextState.doodle.participants.includes(nextState.me)}`;
+      const phone = nextState.doodle.phone;
+      const nextView = `${nextState.sequence}:${nextState.phase}:${ids.join(",")}:${nextState.doodle.participants.includes(nextState.me)}:${phone?.step ?? ""}`;
       if (view !== nextView) {
         const phaseChanged = !state || state.phase !== nextState.phase || state.sequence !== nextState.sequence;
         const remainingOrder = view?.startsWith(`${nextState.sequence}:ranking:`) ? order.filter(id => ids.includes(id)) : [];
@@ -555,8 +618,10 @@
         if (["countdown", "preview"].includes(state.phase)) showPreview();
         if (state.phase === "picking") showChoices();
         if (["drawing", "final-guess"].includes(state.phase)) showDrawing();
+        if (state.phase === "describing") showPhoneDescription();
         if (state.phase === "ranking") showRanking(ids);
-        if (state.phase === "reveal") showReveal();
+        if (phone && ["reveal", "finished"].includes(state.phase)) showPhoneAlbum();
+        if (!phone && state.phase === "reveal") showReveal();
         if (phaseChanged) resetCompactGameScroll();
       } else state = nextState;
 
@@ -573,6 +638,19 @@
 
       const ready = state.doodle.ready.includes(state.me);
       const waiting = waitingText(state.players, state.doodle.waitingFor.filter(id => id !== state.me));
+      if (phone) {
+        const reveal = ["reveal", "finished"].includes(state.phase);
+        if (!reveal && ready) {
+          canvas?.removeAttribute("data-editable");
+          for (const input of panel.querySelectorAll("[data-choice], .phone-description :is(button, textarea), .doodle-toolbar :is(button, input)")) input.disabled = true;
+          const customColour = panel.querySelector(".doodle-custom-colour");
+          if (customColour) customColour.inert = true;
+        }
+        $("turnStatus").textContent = reveal ? "" : ready || !state.doodle.waitingFor.includes(state.me)
+          ? waiting || (ready ? "Submitted" : "Waiting for the next round")
+          : state.phase === "picking" ? "Choose a starting Pokémon" : `Turn ${phone.step} of ${phone.lastStep}`;
+        return;
+      }
       if (["drawing", "final-guess"].includes(state.phase)) {
         const { draw, gartic } = permissions();
         if (gartic && !draw && canvas) {
