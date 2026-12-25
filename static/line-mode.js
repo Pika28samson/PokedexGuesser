@@ -5,7 +5,7 @@
   const FFT_SAMPLES = 2048;
   const DRAW_SAMPLES = 4096;
   const MAX_FINALE_HARMONICS = FFT_SAMPLES - 1;
-  const TARGET_ERRORS = [30, 22, 15, 9, 4];
+  const TARGET_ERRORS = [25, 20, 15, 10, 5];
   const FINALE_ERROR = 0.1;
   const STAGE_TIMINGS = [
     { grow: 0.5, draw: 3.5, hold: 0.8 },
@@ -688,14 +688,21 @@
     }
     finaleN = Math.min(terms.length, Math.max(30, finaleN));
 
-    // Choose 5 progressive stage N values crossing TARGET_ERRORS, strictly increasing
+    // Choose 5 progressive stage N values closest to ~75%, 80%, 85%, 90%, 95% accuracy, strictly increasing
     const stepNs = [];
     let prevN = 0;
     for (let s = 0; s < 5; s++) {
       const targetErr = TARGET_ERRORS[s];
-      let chosen = Math.min(finaleN - (5 - s), prevN + 2);
-      for (let n = Math.max(4, prevN + 2); n <= finaleN - (5 - s); n++) {
-        chosen = n;
+      const minN = s === 0 ? 2 : prevN + 1;
+      const maxN = finaleN - (5 - s);
+      let chosen = Math.min(maxN, minN);
+      let bestDiff = Math.abs(errors[chosen] - targetErr);
+      for (let n = minN; n <= maxN; n++) {
+        const diff = Math.abs(errors[n] - targetErr);
+        if (diff <= bestDiff) {
+          bestDiff = diff;
+          chosen = n;
+        }
         if (errors[n] <= targetErr) break;
       }
       stepNs.push(chosen);
