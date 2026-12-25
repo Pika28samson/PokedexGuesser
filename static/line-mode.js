@@ -6,7 +6,7 @@
   const DRAW_SAMPLES = 4096;
   const MAX_FINALE_HARMONICS = FFT_SAMPLES - 1;
   const TARGET_ERRORS = [30, 22, 15, 9, 4];
-  const FINALE_ERROR = 0.3;
+  const FINALE_ERROR = 0.1;
   const STAGE_TIMINGS = [
     { grow: 0.5, draw: 3.5, hold: 0.8 },
     { grow: 1.0, draw: 4.5, hold: 0.8 },
@@ -677,7 +677,7 @@
       errors[i + 1] = 100 * Math.sqrt(residual);
     }
 
-    // Choose finale N reaching at least 99.7% accuracy (error <= 0.3%)
+    // Choose finale N reaching at least 99.9% accuracy (error <= 0.1%)
     const maxFinaleN = Math.min(terms.length, MAX_FINALE_HARMONICS);
     let finaleN = maxFinaleN;
     for (let n = 12; n <= maxFinaleN; n++) {
