@@ -42,6 +42,7 @@
       --loading-veil: rgba(245, 247, 250, .88);
       --dialog-veil: rgba(23, 32, 42, .48);
       --icon-silhouette: #34495e;
+      --icon-line: #1d4ed8;
       --icon-battle: #287653;
       --icon-shiny: #94630d;
       --icon-measurements: #6050a1;
@@ -82,6 +83,7 @@
       --loading-veil: rgba(16, 23, 34, .92);
       --dialog-veil: rgba(0, 0, 0, .65);
       --icon-silhouette: #bfd3eb;
+      --icon-line: #60a5fa;
       --icon-battle: #a0e6b8;
       --icon-shiny: #ffda8b;
       --icon-measurements: #cdbbff;
@@ -565,6 +567,7 @@
       line-height: 1;
     }
     [data-mode="shadow"] { --icon-colour: var(--icon-silhouette); }
+    [data-mode="line"] { --icon-colour: var(--icon-line); }
     [data-category="battle"] { --icon-colour: var(--icon-battle); }
     [data-mode="shiny"] { --icon-colour: var(--icon-shiny); }
     [data-category="measurements"] { --icon-colour: var(--icon-measurements); }
@@ -1078,6 +1081,95 @@
     .sprite-stage.pixel img {
       filter: none;
       image-rendering: pixelated;
+    }
+
+    .line-stage {
+      width: min(var(--featured-clue-size, 420px), 100%);
+      margin-inline: auto;
+      display: grid;
+      gap: 8px;
+    }
+    .line-hud {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: .95rem;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      color: var(--muted);
+    }
+    .line-metric strong { color: var(--ink); font-weight: 900; }
+    .line-metric .line-n { color: var(--icon-line); }
+    .line-badge {
+      padding: 2px 10px;
+      border-radius: 999px;
+      background: var(--active-bg);
+      color: var(--active-ink);
+      font-size: .84rem;
+      font-weight: 800;
+    }
+    .line-canvas-wrap {
+      width: 100%;
+      aspect-ratio: 1;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      overflow: hidden;
+      background: #FAF9F6;
+    }
+    :root[data-theme="dark"] .line-canvas-wrap {
+      background: #111827;
+      border-color: #1F2937;
+    }
+    .line-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    .line-pips {
+      display: flex;
+      justify-content: center;
+      gap: 8px;
+    }
+    .line-pip {
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      background: var(--track);
+      border: 2px solid transparent;
+      transition: background-color .15s ease, border-color .15s ease;
+    }
+    .line-pip[data-state="current"] {
+      border-color: var(--icon-line);
+      background: var(--active-bg);
+    }
+    .line-pip[data-state="played"] {
+      background: color-mix(in srgb, var(--icon-line) 55%, var(--track));
+    }
+    .line-pip[data-state="skip"],
+    .line-pip[data-state="timeout"] {
+      background: var(--muted);
+      opacity: .65;
+    }
+    .line-pip[data-state="wrong"] {
+      background: var(--red);
+    }
+    .line-pip[data-state="solved"] {
+      background: #22c55e;
+    }
+    .line-history {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      font-size: .86rem;
+    }
+    .line-guess-chip {
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: var(--danger-bg);
+      border: 1px solid var(--danger-line);
+      color: var(--danger-ink);
+      font-weight: 700;
     }
 
     .big-number {
@@ -1679,6 +1771,7 @@
       --round-art-size: clamp(62px, 16vw, 96px);
     }
     #gameScreen[data-round-family="shadow"] { --round-accent: var(--icon-silhouette); }
+    #gameScreen[data-round-family="line"] { --round-accent: var(--icon-line); }
     #gameScreen[data-round-family="battle"] { --round-accent: var(--icon-battle); }
     #gameScreen[data-round-family="shiny"] { --round-accent: var(--icon-shiny); }
     #gameScreen[data-round-family="measurements"] { --round-accent: var(--icon-measurements); }
@@ -2141,6 +2234,10 @@
               <p id="referencePlayerError" class="setup-error hide" role="alert">Select at least one player.</p>
             </div>
           </div>
+          <div class="hide" id="animationModeField">
+            <label><input type="checkbox" value="animation" id="animationModeModifier" disabled> Animation mode</label>
+            <p id="animationModeDesc">Plays all 5 stages automatically as a video.</p>
+          </div>
         </fieldset>
         <button class="primary" type="submit">Start game</button>
       </form>
@@ -2158,6 +2255,10 @@
         <button class="choice category-choice" data-mode="shadow">
           <span class="mode-icon" aria-hidden="true">◐</span>
           <strong>Silhouette</strong>
+        </button>
+        <button class="choice category-choice" data-mode="line">
+          <span class="mode-icon" aria-hidden="true">∿</span>
+          <strong>Line</strong>
         </button>
         <button class="choice category-choice" data-category="battle">
           <span class="mode-icon" aria-hidden="true">▥</span>
@@ -2291,10 +2392,12 @@
             <div class="suggestions" id="suggestions"></div>
           </div>
           <div id="multipleChoiceAnswer" class="choice-answers hide" role="group" aria-label="Answer choices"></div>
+          <div id="lineHistory" class="line-history hide" aria-live="polite"></div>
           <div class="feedback hide" id="feedback" aria-live="polite"></div>
           <div class="turn-actions">
             <button class="primary" id="submitAnswer">Submit guess</button>
             <button class="ghost hide" id="skipRound">Skip round</button>
+            <button class="primary hide" id="endLineRound">End round</button>
             <button id="nextRound" class="primary hide">Next round</button>
           </div>
         </div>
@@ -3713,10 +3816,11 @@
 [10326,678,"meowstic-female-mega",0,6,["psychic"],"meowstic"]
 ]
   </script>
-  <script src="./static/online-score.js?v=12"></script>
+  <script src="./static/online-score.js?v=13"></script>
+  <script src="./static/line-mode.js?v=2"></script>
   <script src="./static/larp-roster.js?v=1"></script>
   <script>
-    const { shinyPoints, questionScore, scoreOnlineGuess, scoreChoiceGuess, hyperDemon, choiceModes, numberChoices,
+    const { shinyPoints, questionScore, lineStageScore, lineAnimationScore, scoreOnlineGuess, scoreChoiceGuess, hyperDemon, choiceModes, numberChoices,
       speciesGuessModes, matchesPokemonGuess } = window.PokedexScoring;
     const API = "https://pokeapi.co/api/v2";
     const SPRITE_ROOT = "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/";
@@ -3820,6 +3924,7 @@
       "classic-total": "Total base stat",
       "classic-all": "All 6 stats",
       "guess-shadow": "Silhouette",
+      "guess-line": "Line",
       "guess-section": "Section",
       "guess-pixel": "Pixelated",
       "guess-number": "Pokedex number",
@@ -3879,6 +3984,23 @@
     let lastCrownNow = -Infinity;
     let unfinishedResult;
     let selectedPokemon = null;
+    let linePlayer = null;
+    let linePlayerKey = null;
+    function destroyLinePlayer() {
+      linePlayer?.destroy();
+      linePlayer = null;
+      linePlayerKey = null;
+    }
+    function renderLineHistory(guesses) {
+      const container = $("lineHistory");
+      const items = guesses || [];
+      container.classList.toggle("hide", !items.length);
+      if (!items.length) {
+        container.replaceChildren();
+        return;
+      }
+      container.innerHTML = items.map(name => `<span class="line-guess-chip">✕ ${escapeHtml(name)}</span>`).join("");
+    }
     let entryNamePattern;
     let eliminationTimer;
     let fallingSprites = [];
@@ -3901,6 +4023,7 @@
 
     function screen(id) {
       if (id !== "gameScreen") {
+        destroyLinePlayer();
         crownChanges.clear();
         lastCrownNow = -Infinity;
       }
@@ -4490,8 +4613,9 @@
       $("referencePlayerSettings").classList.toggle("hide", $("showDrawReference").disabled || !$("showDrawReference").checked);
       $("referencePlayerError").classList.add("hide");
       const phone = setupKind === window.PokedexRooms.phoneMode;
-      $("startingLivesField").classList.toggle("hide", phone);
-      $("startingLives").disabled = phone || individual;
+      const animationOffline = setupKind === "line" && !online && modifiers.includes("animation");
+      $("startingLivesField").classList.toggle("hide", phone || animationOffline);
+      $("startingLives").disabled = phone || individual || animationOffline;
       $("roundLimit").disabled = individual;
       $("spamMinutesField").classList.toggle("hide", !spam);
       $("spamMinutes").disabled = !spam;
@@ -4507,7 +4631,8 @@
       const modifierField = $("marathonModifiers");
       const supportsChoices = kind === "marathon" || choiceModes.has(kind);
       const supportsReference = online && window.PokedexRooms.referenceModes.has(kind);
-      modifierField.disabled = !supportsChoices && !supportsReference;
+      const supportsAnimation = kind === "line";
+      modifierField.disabled = !supportsChoices && !supportsReference && !supportsAnimation;
       modifierField.classList.toggle("hide", modifierField.disabled);
       $("marathonFrequencyPanel").open = false;
       const individual = kind === "marathon" && (online || players === 1);
@@ -4523,6 +4648,12 @@
       $("drawReferenceField").classList.toggle("hide", !supportsReference);
       $("showDrawReference").disabled = !supportsReference;
       $("showDrawReference").checked = supportsReference && Boolean(referencePlayers);
+      $("animationModeField").classList.toggle("hide", !supportsAnimation);
+      $("animationModeModifier").disabled = !supportsAnimation;
+      $("animationModeModifier").checked = supportsAnimation && modifiers.includes("animation");
+      $("animationModeDesc").textContent = online
+        ? "Plays all 5 stages automatically. Guess anytime with unlimited tries for speed points (up to 150), plus one final guess after it finishes."
+        : "Plays all 5 stages automatically as a video. Press End round to reveal the answer.";
       if (spamMinutes !== undefined) $("spamMinutes").value = spamMinutes;
       $("choiceCount").value = choiceSettings?.count ?? 4;
       renderSetupPlayers("choicePlayers", members, choiceSettings?.players ?? null);
@@ -4631,11 +4762,12 @@
         return;
       }
       const players = Number($("playerMode").value);
-      const modifiers = selectedMode === "marathon" ? readMarathonModifiers() : [];
+      const modifiers = selectedMode === "marathon" || selectedMode === "line" ? readMarathonModifiers() : [];
+      const animationMode = selectedMode === "line" && modifiers.includes("animation");
       const survival = modifiers.includes("hyper-demon");
       const spamDuration = modifiers.includes("spam") ? Math.round($("spamMinutes").valueAsNumber * 60_000) : undefined;
-      const startingLives = $("startingLives").valueAsNumber;
-      const lives = survival ? 1 : spamDuration || startingLives === 0 ? Infinity : startingLives;
+      const startingLives = $("startingLives").disabled ? 0 : $("startingLives").valueAsNumber;
+      const lives = survival ? 1 : animationMode || spamDuration || startingLives === 0 ? Infinity : startingLives;
       const rounds = $("roundLimit").valueAsNumber;
       const roundLimit = survival || spamDuration || rounds === 0 ? Infinity : rounds;
       const kind = selectedMode;
@@ -4646,6 +4778,8 @@
       game = {
         flow,
         kind,
+        animationMode,
+        unscored: animationMode,
         marathonWeights,
         choiceSettings: readChoiceSettings(),
         spamDuration,
@@ -4659,7 +4793,7 @@
         active: 0,
         round: 0,
         roundLimit,
-        canSaveBest: !marathonWeights && players === 1 && lives === 5 && roundLimit === Infinity,
+        canSaveBest: !marathonWeights && !animationMode && players === 1 && lives === 5 && roundLimit === Infinity,
         roundResults: [],
         question: null,
         awaitingNext: false
@@ -4690,13 +4824,16 @@
         game.kind = window.PokedexRooms.pickMarathonMode(game.marathonWeights, 2);
         game.flow = NUMERIC_MODES.has(game.kind) ? "classic" : "guess";
       }
-      session.current = session.shinyRound = session.section = session.pixelImage = session.question = null;
+      destroyLinePlayer();
+      session.current = session.shinyRound = session.section = session.pixelImage = session.question = session.lineData = session.line = null;
       session.stat = game.kind === "specific" ? rand(selectedStats) : null;
       game.awaitingNext = true;
       game.roundResults = [];
       game.roundRevealed = false;
       game.active = game.kind === "question" ? randomAlivePlayer() : firstAlivePlayer();
       $("nextRound").disabled = true;
+      $("endLineRound").classList.add("hide");
+      renderLineHistory([]);
       session.answerChoices = undefined;
       if ($("quizLayout").classList.contains("hide")) renderHud();
       try {
@@ -4706,6 +4843,13 @@
           if (!clue) throw new Error("Shiny artwork could not be loaded.");
           session.current = clue.pokemon;
           session.shinyRound = clue.artwork;
+        } else if (session.kind === "line") {
+          const lineRound = await chooseLineRound(session.roster, previousPokemon);
+          if (game !== session) return;
+          if (!lineRound) throw new Error("Could not trace this Pokémon.");
+          session.current = lineRound.pokemon;
+          session.lineData = lineRound.lineData;
+          session.line = createLocalLineState(session);
         } else if (session.kind === "section" && session.flow === "guess") {
           const sectionRound = await chooseSectionRound(session.roster);
           if (game !== session) return;
@@ -4728,7 +4872,7 @@
           $("roundMeta").textContent = "";
           $("quizLayout").classList.remove("hide");
         }
-        for (const id of ["classicAnswer", "shinyAnswer", "questionAnswer", "nameAnswer", "multipleChoiceAnswer", "submitAnswer", "skipRound"]) {
+        for (const id of ["classicAnswer", "shinyAnswer", "questionAnswer", "nameAnswer", "multipleChoiceAnswer", "submitAnswer", "skipRound", "endLineRound", "lineHistory"]) {
           $(id).classList.add("hide");
         }
         $("feedback").textContent = "Could not load this Pokémon. Try again.";
@@ -4760,6 +4904,36 @@
       $("feedback").classList.add("hide");
       $("nextRound").classList.add("hide");
       $("nextRound").disabled = false;
+      $("endLineRound").classList.add("hide");
+      $("skipRound").textContent = "Skip round";
+      renderLineHistory([]);
+      if (game.kind === "line") {
+        $("pokemonSearch").value = "";
+        $("suggestions").classList.remove("active");
+        $("turnStatus").textContent = "";
+        renderHud();
+        renderPrompt();
+        if (game.animationMode) {
+          for (const id of ["classicAnswer", "shinyAnswer", "questionAnswer", "nameAnswer", "multipleChoiceAnswer", "submitAnswer", "skipRound"]) {
+            $(id).classList.add("hide");
+          }
+          $("endLineRound").classList.remove("hide");
+          $("endLineRound").disabled = false;
+          $("quizLayout").classList.remove("hide");
+          resetCompactGameScroll();
+          return;
+        }
+        $("submitAnswer").disabled = false;
+        $("submitAnswer").classList.remove("hide");
+        $("submitAnswer").textContent = "Guess";
+        $("skipRound").textContent = "Skip";
+        $("skipRound").classList.remove("hide");
+        renderAnswerControls();
+        renderLineHistory(game.line.playerStates[game.active]?.wrongGuesses);
+        $("quizLayout").classList.remove("hide");
+        resetCompactGameScroll();
+        return;
+      }
       $("submitAnswer").disabled = false;
       $("submitAnswer").classList.remove("hide");
       $("skipRound").classList.toggle("hide", !game.spamDuration && !game.players[game.active].hyper);
@@ -5050,7 +5224,7 @@
     }
 
     async function prepareRoundPokemon(pokemon, kind) {
-      const needsSprite = ["shadow", "pixel", "section"].includes(kind);
+      const needsSprite = ["shadow", "pixel", "section", "line"].includes(kind);
       const detail = needsSprite || kind === "number" ? pokemon : await hydratePokemon(pokemon);
       const candidates = await preferSavedSprites(spriteCandidates(detail).map(url => [url]));
       for (const [sprite] of candidates) {
@@ -5077,6 +5251,35 @@
         if (pokemon[kind] > 0) return pokemon;
       }
       throw new Error("Could not prepare this question with answer choices.");
+    }
+
+    async function chooseLineRound(roster, previousPokemon) {
+      const pool = roster.filter(pokemon => pokemon.id !== previousPokemon?.id);
+      if (!pool.length && previousPokemon) pool.push(previousPokemon);
+      const candidates = shuffledChoices(pool).slice(0, 8);
+      for (const candidate of candidates) {
+        const pokemon = await prepareRoundPokemon(candidate, "line").catch(() => null);
+        if (!pokemon?.spriteImage) continue;
+        const lineData = window.PokedexLine.buildLineData(pokemon.spriteImage);
+        if (lineData) return { pokemon, lineData };
+      }
+      return null;
+    }
+
+    function createLocalLineState(session) {
+      return {
+        stage: 0,
+        stageMoves: new Map(),
+        stageSummary: false,
+        finished: false,
+        playerStates: Object.fromEntries(activePlayers().map(({ index }) => [index, {
+          solved: false,
+          points: 0,
+          solvedStage: null,
+          pips: [],
+          wrongGuesses: []
+        }]))
+      };
     }
 
     async function chooseShinyRound(session, previousPokemon) {
@@ -5565,7 +5768,7 @@
     function showRoundMode(kind) {
       const category = Object.keys(MODE_CATEGORIES).find(key =>
         MODE_CATEGORIES[key].choices.some(([mode]) => mode === kind));
-      const directMode = { shadow: "shadow", shiny: "shiny", pixel: "pixel", section: "pixel" }[kind];
+      const directMode = { shadow: "shadow", line: "line", shiny: "shiny", pixel: "pixel", section: "pixel" }[kind];
       const card = category
         ? document.querySelector(`#modesScreen [data-category="${category}"]`)
         : directMode && document.querySelector(`#modesScreen [data-mode="${directMode}"]`);
@@ -5600,6 +5803,7 @@
       if (kind === "specific") return stat ? `Guess the base ${stat} stat.` : "Guess the requested base stat.";
       if (kind === "total") return "Guess the total base stat for this Pokémon.";
       if (kind === "all") return "Guess all six base stats for this Pokémon.";
+      if (kind === "line") return "Identify the Pokémon from the Fourier epicycles.";
       return "Identify the Pokémon from the clue.";
     }
 
@@ -5624,6 +5828,40 @@
       }
       if (game.kind === "shadow") {
         prompt.innerHTML = `<div class="sprite-stage shadow"><img crossorigin="anonymous" src="${p.sprite}" alt="Pokemon shadow"></div>`;
+      } else if (game.kind === "line") {
+        const key = `local:${game.round}`;
+        if (game.animationMode) {
+          $("roundMeta").textContent = game.line.finished
+            ? "Round ended."
+            : "Animation mode — playing all 5 stages automatically.";
+          if (linePlayerKey !== key || !linePlayer) {
+            destroyLinePlayer();
+            linePlayerKey = key;
+            linePlayer = window.PokedexLine.createLinePlayer(prompt, game.lineData, {
+              continuous: true,
+              onComplete() {
+                if (game?.kind === "line" && game.animationMode && !game.line.finished) {
+                  $("roundMeta").textContent = "Animation finished. Press End round to reveal the answer.";
+                }
+              }
+            });
+          }
+        } else {
+          const stage = game.line.stage;
+          const pState = game.line.playerStates[game.active];
+          const prefix = game.players.length > 1 ? `${game.players[game.active].name}'s turn · ` : "";
+          $("roundMeta").textContent = `${prefix}Mini-round ${stage + 1} of 5 · Worth ${lineStageScore(stage)} points`;
+          if (linePlayerKey !== key || !linePlayer) {
+            destroyLinePlayer();
+            linePlayerKey = key;
+            linePlayer = window.PokedexLine.createLinePlayer(prompt, game.lineData, {
+              continuous: false,
+              pips: pState?.pips
+            });
+          } else {
+            linePlayer.setPips(pState?.pips, stage);
+          }
+        }
       } else if (game.kind === "section") {
         prompt.innerHTML = `<div class="sprite-stage section" data-blank="${round(game.section.blank * 100)}"><img src="${game.section.image}" alt="Pokemon section"></div>`;
       } else if (game.kind === "pixel") {
@@ -5750,6 +5988,10 @@
         submitQuestionMode();
         return;
       }
+      if (game.kind === "line") {
+        if (!game.animationMode) submitLocalLine("guess");
+        return;
+      }
       const choice = selectedAnswerChoice();
       if (game.answerChoices && choice === undefined) return badInput("Select an answer first.");
       const result = game.kind === "shiny" ? submitShiny(choice) : game.flow === "classic" ? submitClassic(choice) : submitName(choice);
@@ -5771,9 +6013,153 @@
     }
 
     function skipRound() {
+      if (game?.kind === "line" && !game.animationMode && !game.awaitingNext && linePlayer?.finishStepAnimation()) return;
       if (window.OnlineGame?.active()) return window.OnlineGame.skip();
-      if (!game || game.awaitingNext || (!game.spamDuration && !game.players[game.active].hyper) || !canSubmitLocalRound()) return;
+      if (!game || game.awaitingNext) return;
+      if (game.kind === "line" && !game.animationMode) {
+        submitLocalLine("skip");
+        return;
+      }
+      if ((!game.spamDuration && !game.players[game.active].hyper) || !canSubmitLocalRound()) return;
       lockOfflineResult({ points: 0, skipped: true, message: "Skipped this round." });
+    }
+
+    function nextUnsolvedLinePlayer() {
+      return activePlayers().find(({ index }) => {
+        const state = game.line.playerStates[index];
+        return state && !state.solved && !game.line.stageMoves.has(index);
+      })?.index;
+    }
+
+    function finalizeLocalLineRound() {
+      const results = Object.entries(game.line.playerStates).map(([idxStr, state]) => {
+        const playerIndex = Number(idxStr);
+        if (state.solved) {
+          return {
+            playerIndex,
+            points: state.points,
+            lose: false,
+            message: `Solved on mini-round ${state.solvedStage + 1} of 5!`
+          };
+        }
+        const lastWrong = state.wrongGuesses.at(-1);
+        return {
+          playerIndex,
+          points: 0,
+          lose: true,
+          message: lastWrong
+            ? `Did not solve. Last guess: ${lastWrong}.`
+            : "Did not solve within 5 mini-rounds."
+        };
+      });
+      game.roundResults = results;
+      game.line.finished = true;
+      renderLineHistory([]);
+      linePlayer?.playFinale(activePlayers().length === 1 ? game.line.playerStates[game.active]?.pips : undefined);
+      finishOfflineRound();
+    }
+
+    function submitLocalLine(actionType) {
+      const stage = game.line.stage;
+      let guess = null;
+      if (actionType === "guess") {
+        guess = resolvePokemonGuess();
+        if (!guess) return badInput("Choose a Pokemon from the search list.");
+      }
+
+      if (activePlayers().length === 1) {
+        const state = game.line.playerStates[game.active];
+        if (actionType === "guess" && matchesPokemonGuess("line", game.current, guess)) {
+          state.solved = true;
+          state.solvedStage = stage;
+          state.points = lineStageScore(stage);
+          state.pips[stage] = "solved";
+          finalizeLocalLineRound();
+          return;
+        }
+        state.pips[stage] = actionType === "skip" ? "skip" : "wrong";
+        if (guess) state.wrongGuesses.push(guess.display);
+        if (stage < 4) {
+          game.line.stage += 1;
+          selectedPokemon = null;
+          $("pokemonSearch").value = "";
+          $("suggestions").classList.remove("active");
+          linePlayer?.setStep(game.line.stage, state.pips);
+          renderLineHistory(state.wrongGuesses);
+          $("roundMeta").textContent = `Mini-round ${game.line.stage + 1} of 5 · Worth ${lineStageScore(game.line.stage)} points`;
+          $("feedback").textContent = actionType === "skip"
+            ? `Skipped mini-round ${stage + 1}. Moving to mini-round ${game.line.stage + 1} of 5.`
+            : `Wrong (${guess.display}). Moving to mini-round ${game.line.stage + 1} of 5.`;
+          $("feedback").classList.remove("hide");
+          $("pokemonSearch").focus();
+        } else {
+          finalizeLocalLineRound();
+        }
+        return;
+      }
+
+      // Local multiplayer (2-4 players): synchronized mini-rounds 1..5
+      game.line.stageMoves.set(game.active, actionType === "skip" ? { type: "skip" } : { type: "guess", guess });
+      const nextPlayer = nextUnsolvedLinePlayer();
+      if (nextPlayer !== undefined) {
+        $("feedback").innerHTML = `<strong>${actionType === "skip" ? "Skipped" : "Guess locked"}</strong><p class="result-message">${escapeHtml(game.players[nextPlayer].name)} will take mini-round ${stage + 1} of 5.</p>`;
+        finishTurn(nextPlayer);
+        return;
+      }
+
+      // Evaluate all moves for this mini-round
+      const summaryItems = [];
+      for (const [playerIndex, move] of game.line.stageMoves.entries()) {
+        const state = game.line.playerStates[playerIndex];
+        const name = game.players[playerIndex].name;
+        if (move.type === "guess" && matchesPokemonGuess("line", game.current, move.guess)) {
+          state.solved = true;
+          state.solvedStage = stage;
+          state.points = lineStageScore(stage);
+          state.pips[stage] = "solved";
+          summaryItems.push(`${escapeHtml(name)} solved it (+${state.points} pts)`);
+        } else if (move.type === "skip") {
+          state.pips[stage] = "skip";
+          summaryItems.push(`${escapeHtml(name)} skipped`);
+        } else {
+          state.pips[stage] = "wrong";
+          state.wrongGuesses.push(move.guess.display);
+          summaryItems.push(`${escapeHtml(name)} guessed wrong`);
+        }
+      }
+
+      const remainingUnsolved = activePlayers().filter(({ index }) => !game.line.playerStates[index]?.solved);
+      if (!remainingUnsolved.length || stage >= 4) {
+        finalizeLocalLineRound();
+        return;
+      }
+
+      game.line.stageSummary = true;
+      $("feedback").innerHTML = `<strong>Mini-round ${stage + 1} of 5 complete</strong><p class="result-message">${summaryItems.join(" · ")}</p>`;
+      finishTurn();
+      $("nextRound").textContent = `Start mini-round ${stage + 2} of 5`;
+    }
+
+    function endLocalLineAnimation() {
+      if (!game || game.kind !== "line" || !game.animationMode || game.line.finished) return;
+      game.line.finished = true;
+      game.awaitingNext = true;
+      $("endLineRound").classList.add("hide");
+      linePlayer?.playFinale();
+      $("roundMeta").textContent = "Answer revealed.";
+      $("feedback").innerHTML = `
+        <div class="round-result">
+          <div class="answer-reveal">
+            ${answerArtwork()}
+            <div><h3>${escapeHtml(game.current.display)}</h3></div>
+          </div>
+        </div>`;
+      $("feedback").classList.remove("hide");
+      const next = $("nextRound");
+      next.textContent = completedRoundButton();
+      next.disabled = false;
+      next.classList.remove("hide");
+      next.focus({ preventScroll: true });
     }
 
     function lockOfflineResult(result) {
@@ -5803,7 +6189,7 @@
     function finishTurn(nextPlayer) {
       const nextName = game.players[nextPlayer]?.name;
       game.awaitingNext = true;
-      for (const id of ["classicAnswer", "shinyAnswer", "questionAnswer", "nameAnswer", "multipleChoiceAnswer", "submitAnswer", "skipRound"]) {
+      for (const id of ["classicAnswer", "shinyAnswer", "questionAnswer", "nameAnswer", "multipleChoiceAnswer", "submitAnswer", "skipRound", "endLineRound"]) {
         $(id).classList.add("hide");
       }
       $("suggestions").classList.remove("active");
@@ -6220,6 +6606,27 @@
         preparePlayerTurn();
         return;
       }
+      if (game.kind === "line") {
+        if (game.animationMode || game.line.finished || game.roundRevealed) return advanceRound();
+        if (game.line.stageSummary) {
+          game.line.stageSummary = false;
+          game.line.stage += 1;
+          game.line.stageMoves.clear();
+          const first = activePlayers().find(({ index }) => !game.line.playerStates[index]?.solved)?.index;
+          if (first === undefined) return finalizeLocalLineRound();
+          game.active = first;
+          linePlayer?.setStep(game.line.stage, game.line.playerStates[first]?.pips);
+          preparePlayerTurn();
+          return;
+        }
+        const nextPlayer = nextUnsolvedLinePlayer();
+        if (nextPlayer !== undefined) {
+          game.active = nextPlayer;
+          preparePlayerTurn();
+          return;
+        }
+        return advanceRound();
+      }
       const nextPlayer = game.players.length > 1 ? nextUnguessedPlayer() : undefined;
       if (nextPlayer !== undefined) {
         game.active = nextPlayer;
@@ -6230,11 +6637,20 @@
     }
 
     function endGame({ quit = false } = {}) {
+      destroyLinePlayer();
       clearInterval(localSurvivalTimer);
       stopSpamClock();
       const now = Date.now();
       game.players.forEach(player => hyperDemon.finish(player, now));
       if (game.canSaveBest) saveBest(bestKey(), game.players[0].score);
+      if (game.unscored) {
+        $("survivalGraph").classList.add("hide");
+        $("finalScores").innerHTML = `<div class="answer-row"><p class="result-message">Watched ${game.round} Pokémon in Line Animation mode.</p></div>`;
+        clearEliminationNotice();
+        game = null;
+        screen("gameOverScreen");
+        return;
+      }
       const multiplayer = game.players.length > 1;
       const best = game.players.slice().sort(hyperDemon.compareResults)[0];
       const results = game.players.map(player => ({ ...player, winner: multiplayer && hyperDemon.compareResults(player, best) === 0 }));
@@ -6319,7 +6735,7 @@
         $("suggestions").classList.remove("active");
         return;
       }
-      const hideImages = game.flow === "guess" && (game.kind === "shadow" || game.kind === "section" || game.kind === "pixel");
+      const hideImages = game.flow === "guess" && (game.kind === "shadow" || game.kind === "section" || game.kind === "pixel" || game.kind === "line");
       const hideNumber = game.flow === "guess" && game.kind === "number";
       renderPokemonSuggestions($("suggestions"), $("pokemonSearch").value, game.roster, { hideImages, hideNumber });
     }
@@ -6503,6 +6919,7 @@
       for (const button of $("multipleChoiceAnswer").children) button.setAttribute("aria-pressed", String(button === selected));
     });
     $("skipRound").addEventListener("click", skipRound);
+    $("endLineRound").addEventListener("click", endLocalLineAnimation);
     $("marathonModifiers").addEventListener("change", event => {
       if (event.target.type !== "checkbox") return;
       if (event.target.checked && ["spam", "hyper-demon"].includes(event.target.value)) {
@@ -6574,8 +6991,8 @@
   <script src="./static/invite-qr.js?v=2"></script>
   <script src="./static/online-webrtc.js?v=3"></script>
   <script src="./static/emotes.js?v=15"></script>
-  <script src="./static/online-room.js?v=48"></script>
+  <script src="./static/online-room.js?v=49"></script>
   <script src="./static/online-doodle.js?v=18"></script>
-  <script src="./static/online.js?v=66"></script>
+  <script src="./static/online.js?v=68"></script>
 </body>
 </html>

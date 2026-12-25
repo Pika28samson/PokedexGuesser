@@ -31,12 +31,13 @@
   let localDeadline;
   let clockDisplay;
   const roomSessionKey = "pokedex-guesser-online-seat-v1";
-  const roomProtocol = "pokedex-room-v17";
+  const roomProtocol = "pokedex-room-v18";
   const roomVersionError = "Different game versions. Everyone should reload Pokedex Guesser before joining.";
   const listNames = new Intl.ListFormat("en", { type: "conjunction" });
   const recap = new Map();
   let lastEmote = -Infinity;
-  const answerFields = ["classicAnswer", "shinyAnswer", "questionAnswer", "nameAnswer", "multipleChoiceAnswer", "submitAnswer", "skipRound"];
+  const answerFields = ["classicAnswer", "shinyAnswer", "questionAnswer", "nameAnswer", "multipleChoiceAnswer", "submitAnswer", "skipRound", "endLineRound"];
+  let shownLineStage;
   let hudDisplayTimer;
   let counterFrame;
   let counterCanvases = [];
@@ -583,6 +584,9 @@
     if (!preserveSeat) saveRoomSession(null);
     updateClock();
     doodle.reset();
+    destroyLinePlayer();
+    renderLineHistory([]);
+    shownLineStage = undefined;
     clearProfileRequest();
     clearProfileUpdates();
     clearTimeout(checkpointTimer);
@@ -632,8 +636,9 @@
     const spam = state.race && state.settings?.modifiers?.includes("spam");
     const survival = state.race && state.settings?.modifiers?.includes("hyper-demon");
     $("roundTimer").setAttribute("aria-label", spam ? "Spam Mode time remaining" : "Time remaining");
+    const isLineAnimation = room.mode === "line" && room.line?.animation && room.phase === "guessing";
     updateClock(survival ? undefined : spam ? state.race.matchSecondsLeft : state.doodle?.secondsLeft ?? state.secondsLeft);
-    if (!spam && !survival && room.settings?.turnSeconds === 0 && ["guessing", "picking", "drawing", "describing", "phone-guess", "final-guess", "ranking"].includes(room.phase)) {
+    if (!spam && !survival && !isLineAnimation && room.settings?.turnSeconds === 0 && ["guessing", "line-final", "picking", "drawing", "describing", "phone-guess", "final-guess", "ranking"].includes(room.phase)) {
       $("roundTimer").textContent = "Untimed";
       $("roundTimer").classList.remove("hide");
     }
@@ -642,10 +647,12 @@
       preview: ["Preview", "draw"], drawing: room.doodle?.drawer && room.doodle.drawer !== room.me ? undefined : ["Draw", "draw"],
       describing: ["Describe", "guess"],
       "phone-guess": ["Final guess", "guess"],
-      "final-guess": ["Final guess", "guess"], ranking: ["Vote", "reveal"]
+      "final-guess": ["Final guess", "guess"],
+      "line-final": ["Final guess", "guess"],
+      ranking: ["Vote", "reveal"]
     }[room.phase];
     if (!loadingClue) {
-      const inRound = phase || room.doodle?.phone || ["guessing", "drawing", "reveal"].includes(room.phase);
+      const inRound = phase || room.doodle?.phone || ["guessing", "line-final", "drawing", "reveal"].includes(room.phase);
       showRoundMode(inRound ? room.mode : null);
       $("onlinePhase").classList.toggle("hide", !phase);
       if (inRound) $("roundTitle").textContent = `Round ${room.number}`;
@@ -725,7 +732,7 @@
       if (room.phase === "setup" && changed) {
         const players = room.players.filter(player => !player.departed);
         showMarathonSetup(room.matchMode, true, room.settings?.marathonWeights, players.length,
-          room.matchMode === "marathon" ? room.settings?.modifiers : undefined, room.settings?.spamMinutes, room.settings?.choices, players,
+          ["marathon", "line"].includes(room.matchMode) ? room.settings?.modifiers : undefined, room.settings?.spamMinutes, room.settings?.choices, players,
           room.settings?.referencePlayers ?? room.settings?.showReference);
         if (room.settings) {
           $("startingLives").value = room.settings.lives;
@@ -766,7 +773,7 @@
       renderHud();
       doodle.render(room);
       return;
-    } else if (room.phase === "guessing" || room.phase === "reveal") {
+    } else if (room.phase === "guessing" || room.phase === "line-final" || room.phase === "reveal") {
       if (changed) status();
       doodle.reset();
       $("doodlePanel").classList.add("hide");
@@ -1472,6 +1479,14 @@
       const options = Array.from({ length: count }, takeChoice);
       return { options: options.map(pokemon => pokemon.display), pokemonIds: options.map(pokemon => pokemon.id) };
     }
+    if (kind === "line") {
+      const lineRound = await chooseLineRound(roster);
+      if (!lineRound) throw new Error("Could not trace a Pokémon for Line mode.");
+      return {
+        clue: { line: lineRound.lineData },
+        answer: { id: lineRound.pokemon.id, speciesId: lineRound.pokemon.speciesId, sprite: lineRound.pokemon.sprite }
+      };
+    }
     const session = { kind, current: kind === "shiny" ? null : await prepareQuizPokemon(roster, kind, state.settings.choices) };
     if (kind === "specific") session.stat = rand(state.settings.stats);
     let p = session.current;
@@ -1632,6 +1647,53 @@
 
   function showPrompt() {
     const { clue, mode } = room;
+    if (mode === "line") {
+      const key = `online:${room.sequence}`;
+      const lineState = room.line;
+      if (linePlayerKey !== key || !linePlayer) {
+        destroyLinePlayer();
+        linePlayerKey = key;
+        if (lineState?.animation) {
+          const offset = room.serverNow === undefined ? 0 : Date.now() - room.serverNow;
+          const elapsedMs = Math.max(0, (Date.now() - offset) - lineState.startedAt);
+          const startMs = performance.now() - elapsedMs;
+          linePlayer = window.PokedexLine.createLinePlayer($("prompt"), clue.line, {
+            continuous: true,
+            startMs,
+            onTick(elapsed) {
+              if (!room || room.mode !== "line" || !room.line?.animation) return;
+              if (room.phase === "reveal") {
+                linePlayer?.setBadge("");
+              } else if (room.line.solved) {
+                linePlayer?.setBadge(`Solved · +${room.line.solvedPoints} pts`);
+              } else if (room.phase === "line-final") {
+                linePlayer?.setBadge("Final guess · 60 pts");
+              } else {
+                const pts = lineAnimationScore(elapsed * 1000, room.line.decayStartMs, room.line.totalDurationMs);
+                linePlayer?.setBadge(`Now: ${pts} pts`);
+              }
+            }
+          });
+        } else {
+          linePlayer = window.PokedexLine.createLinePlayer($("prompt"), clue.line, {
+            continuous: false,
+            pips: lineState?.pips
+          });
+          if (lineState?.stage > 0) linePlayer.setStep(lineState.stage, lineState.pips);
+        }
+      }
+      if (room.phase === "reveal") {
+        linePlayer.playFinale(lineState?.pips);
+        linePlayer.setBadge("");
+      } else if (lineState?.animation) {
+        if (lineState.solved) linePlayer.setBadge(`Solved · +${lineState.solvedPoints} pts`);
+        else if (room.phase === "line-final") linePlayer.setBadge("Final guess · 60 pts");
+      } else if (lineState) {
+        linePlayer.setStep(lineState.stage, lineState.pips);
+      }
+      return;
+    }
+    destroyLinePlayer();
     if (mode === "question") {
       const { history, finalTurn, firstSolver } = room.questions;
       const solver = room.players.find(player => player.id === firstSolver);
@@ -1693,11 +1755,14 @@
     const reset = shownRound !== room.sequence || currentScreen() !== "gameScreen";
     if (reset) {
       shownRound = room.sequence;
+      shownLineStage = undefined;
       selectedPokemon = null;
       $("pokemonSearch").value = "";
       $("pokemonSearch").placeholder = room.mode === "number" ? "Search by Pokémon name" : "Search by Pokémon name or Pokédex number";
       $("suggestions").classList.remove("active");
       $("questionAction").value = "question";
+      $("skipRound").textContent = "Skip round";
+      renderLineHistory([]);
       if (currentScreen() !== "gameScreen") screen("gameScreen");
       else resetCompactGameScroll();
     }
@@ -1705,6 +1770,8 @@
     const player = room.players[active];
     const locked = room.answered.includes(room.me);
     const isQuestion = room.mode === "question";
+    const isLine = room.mode === "line";
+    const lineState = room.line;
     const questionFinal = Boolean(room.questions?.finalTurn);
     if (reset || (isQuestion && (questionFinal !== game?.questionFinal || game?.players[game.active]?.id !== room.questions.active))) {
       $("multipleChoiceAnswer").replaceChildren();
@@ -1714,11 +1781,27 @@
       $("pokemonSearch").value = "";
       $("suggestions").classList.remove("active");
     }
-    const canAnswer = room.phase === "guessing" && !locked && player.lives !== 0 && !room.race?.spectating && (!isQuestion || room.questions.active === room.me);
+    if (isLine && lineState) {
+      const stageKey = lineState.animation ? room.phase : lineState.stage;
+      if (shownLineStage !== stageKey) {
+        shownLineStage = stageKey;
+        selectedPokemon = null;
+        $("pokemonSearch").value = "";
+        $("suggestions").classList.remove("active");
+      }
+    }
+    const canAnswer = isLine && lineState
+      ? player.lives !== 0 && !room.race?.spectating && !lineState.solved && (
+          lineState.animation
+            ? (room.phase === "guessing" || (room.phase === "line-final" && !lineState.finalUsed))
+            : (room.phase === "guessing" && !lineState.movedThisStage)
+        )
+      : room.phase === "guessing" && !locked && player.lives !== 0 && !room.race?.spectating && (!isQuestion || room.questions.active === room.me);
     const canAdvance = room.race ? !room.race.spectating : isHost();
     const targetLabel = String(room.clue.label || "");
     game = {
       kind: room.mode, flow: NUMERIC_MODES.has(room.mode) ? "classic" : "guess",
+      animationMode: Boolean(isLine && lineState?.animation),
       roster: playPokemonRoster(room.larpLevel),
       players: room.players.map(p => ({ ...p, lives: p.lives === null ? Infinity : p.lives })),
       hyperClockOffset: room.serverNow === undefined ? 0 : Date.now() - room.serverNow,
@@ -1732,9 +1815,21 @@
       roundResults: room.answered.map(id => ({ playerIndex: room.players.findIndex(p => p.id === id) }))
     };
     const stat = room.mode === "best" ? targetLabel.replace(BEST_STAT_LABEL_PREFIX, "") : targetLabel;
-    $("roundMeta").textContent = roundPromptText(room.mode, stat);
+    if (isLine && lineState) {
+      if (room.phase === "reveal") {
+        $("roundMeta").textContent = "Round complete.";
+      } else if (lineState.animation) {
+        $("roundMeta").textContent = room.phase === "line-final"
+          ? "Animation finished! One final guess for 60 points (wrong loses a life)."
+          : "Animation mode — guess anytime with unlimited tries for speed points (up to 150).";
+      } else {
+        $("roundMeta").textContent = `Mini-round ${lineState.stage + 1} of 5 · Worth ${lineStageScore(lineState.stage)} points`;
+      }
+    } else {
+      $("roundMeta").textContent = roundPromptText(room.mode, stat);
+    }
     renderHud();
-    if (reset || changed || room.mode === "question") showPrompt();
+    if (reset || changed || room.mode === "question" || isLine) showPrompt();
     if (reset) {
       for (const id of answerFields) $(id).classList.add("hide");
       $("submitAnswer").textContent = "Submit guess";
@@ -1746,15 +1841,45 @@
       $("suggestions").classList.remove("active");
     } else if (room.mode === "question") {
       showQuestionControls();
+    } else if (isLine) {
+      for (const id of ["classicAnswer", "shinyAnswer", "questionAnswer", "multipleChoiceAnswer", "endLineRound"]) $(id).classList.add("hide");
+      $("nameAnswer").classList.remove("hide");
+      $("submitAnswer").textContent = room.phase === "line-final" ? "Submit final guess" : "Guess";
     }
     if (canAnswer) $("submitAnswer").classList.remove("hide");
     $("submitAnswer").disabled = !canAnswer;
-    $("skipRound").classList.toggle("hide", !canAnswer || !room.race);
+    const canLineSkip = isLine && lineState && !lineState.animation && room.phase === "guessing" && canAnswer;
+    $("skipRound").textContent = canLineSkip ? "Skip" : "Skip round";
+    $("skipRound").classList.toggle("hide", !(canLineSkip || (canAnswer && room.race)));
     $("nextRound").classList.toggle("hide", room.phase !== "reveal" || !canAdvance);
+    if (isLine && lineState && room.phase !== "reveal") {
+      const wrongNames = (lineState.wrongGuesses || []).map(item => pokedex.find(p => p.id === item.id)?.display || `#${item.speciesId}`);
+      renderLineHistory(wrongNames);
+    } else {
+      renderLineHistory([]);
+    }
     if (room.phase === "reveal") {
       $("nextRound").textContent = room.last ? "View results" : "Next question";
       $("turnStatus").textContent = canAdvance ? "" : "Waiting for the host.";
       reveal();
+    } else if (isLine && lineState) {
+      if (lineState.solved) {
+        $("feedback").innerHTML = `<strong>Correct! +${lineState.solvedPoints} pts</strong><p class="result-message">${escapeHtml(waitingText(room.players, room.waitingFor) || "Waiting for the round to finish.")}</p>`;
+        $("feedback").classList.remove("hide");
+      } else if (!lineState.animation && lineState.movedThisStage) {
+        const moveMsg = lineState.lastStageMove === "skip" ? "You skipped this mini-round." : "Wrong guess on this mini-round.";
+        $("feedback").innerHTML = `<strong>${moveMsg}</strong><p class="result-message">${escapeHtml(waitingText(room.players, room.waitingFor) || "Advancing…")}</p>`;
+        $("feedback").classList.remove("hide");
+      } else if (lineState.animation && room.phase === "line-final" && lineState.finalUsed) {
+        $("feedback").innerHTML = `<strong>Final guess locked</strong><p class="result-message">${escapeHtml(waitingText(room.players, room.waitingFor) || "Waiting for other players.")}</p>`;
+        $("feedback").classList.remove("hide");
+      } else if (!(lineState.animation && room.phase === "guessing" && $("feedback").dataset.lineWrong === String(room.sequence))) {
+        $("feedback").classList.add("hide");
+        delete $("feedback").dataset.lineWrong;
+      }
+      $("turnStatus").textContent = canAnswer
+        ? (room.phase === "line-final" ? "Your final guess" : "")
+        : waitingText(room.players, room.waitingFor) || (player.lives === 0 ? "Watching the round" : lineState.solved ? "Solved" : "Waiting");
     } else {
       $("feedback").classList.add("hide");
       const current = room.players.find(p => p.id === room.questions?.active);
@@ -1782,13 +1907,18 @@
       <ul class="answer-list result-list">${ranked.map(result => {
         const player = room.players.find(p => p.id === result.id);
         const guess = result.guess;
-        const guessLabel = result.skipped ? "Skipped this round" : result.timedOut ? "Time ran out" : typeof guess === "string" ? guess : typeof guess === "number" ? round(guess)
+        const guessLabel = result.skipped ? "Skipped this round" : result.timedOut ? "Time ran out" : guess == null ? "No guess" : typeof guess === "string" ? guess : typeof guess === "number" ? round(guess)
           : Array.isArray(guess) ? guess.map(round).join(" · ") : pokedex.find(p => p.id === guess.id)?.display || `#${guess.speciesId}`;
+        const lineDetail = room.mode === "line" && result.points > 0
+          ? result.finalGuess ? "<p>Solved on the final guess.</p>"
+            : result.stage !== undefined ? `<p>Solved on mini-round ${result.stage + 1} of 5.</p>`
+            : result.elapsedMs !== undefined ? `<p>Solved in ${(result.elapsedMs / 1000).toFixed(1)}s.</p>` : ""
+          : "";
         return `<li class="answer-row"><div class="result-line"><strong>${avatarMarkup(player)}${escapeHtml(player.name)}</strong>
           ${result.lostLife && result.points === 0 ? "" : `<span class="result-points">+${result.points} pts</span>`}
           ${result.lostLife ? '<span class="result-life">-1 life</span>' : ""}</div>
-          ${result.skipped ? "<p>Skipped this round.</p>" : result.timedOut ? "<p>Time ran out.</p>" : room.mode === "shiny" ? `<p>Picked colour ${colourSwatch(safeColour(guess))}</p>`
-            : `<p>Guess: ${escapeHtml(String(guessLabel))}</p>`}
+          ${lineDetail || (result.skipped ? "<p>Skipped this round.</p>" : result.timedOut ? "<p>Time ran out.</p>" : room.mode === "shiny" ? `<p>Picked colour ${colourSwatch(safeColour(guess))}</p>`
+            : `<p>Guess: ${escapeHtml(String(guessLabel))}</p>`)}
           ${result.paralyzed ? "<p>Paralysis halved the points for this answer.</p>" : ""}</li>`;
       }).join("")}</ul></div>`;
     if (room.mode !== "shiny") addArtworkFallback($("feedback").querySelector(".answer-reveal img"));
@@ -1835,12 +1965,13 @@
   }
 
   async function submit() {
-    if (room?.phase !== "guessing" || !game?.onlineCanAnswer || sending) return;
+    if (!["guessing", "line-final"].includes(room?.phase) || !game?.onlineCanAnswer || sending) return;
     if (room.mode === "question" && !room.questions.finalTurn && $("questionAction").value === "question") {
       await action("ask", { sequence: room.sequence, question: $("questionChoice").value });
       return;
     }
     let guess;
+    let guessedName = "";
     if (game.answerChoices) {
       guess = selectedAnswerChoice();
       if (guess === undefined) return badInput("Select an answer first.");
@@ -1858,10 +1989,23 @@
     } else {
       const pokemon = resolvePokemonGuess();
       if (!pokemon) return badInput("Choose a Pokémon from the search list.");
+      guessedName = pokemon.display;
       guess = { id: pokemon.id, speciesId: pokemon.speciesId };
     }
     $("submitAnswer").disabled = true;
-    if (!await action("guess", { sequence: room.sequence, guess }) && game?.onlineCanAnswer) {
+    const result = await action("guess", { sequence: room.sequence, guess, phase: room.phase });
+    if (result && result.correct === false && room?.mode === "line" && room.line?.animation && room.phase === "guessing") {
+      selectedPokemon = null;
+      $("pokemonSearch").value = "";
+      $("suggestions").classList.remove("active");
+      $("feedback").dataset.lineWrong = String(room.sequence);
+      $("feedback").textContent = `Wrong (${guessedName}) — try again!`;
+      $("feedback").classList.remove("hide");
+      $("submitAnswer").disabled = false;
+      $("pokemonSearch").focus();
+      return;
+    }
+    if (!result && game?.onlineCanAnswer) {
       $("submitAnswer").disabled = false;
     }
   }
@@ -1873,7 +2017,7 @@
   }
 
   function leaveGame() {
-    if (!isHost() || room.phase === "finished" || !(room.doodle || ["preparing", "guessing", "reveal"].includes(room.phase))) return;
+    if (!isHost() || room.phase === "finished" || !(room.doodle || ["preparing", "guessing", "line-final", "reveal"].includes(room.phase))) return;
     if (window.confirm("End this game and show the results? The room will stay open.")) {
       return action("end", { sequence: room.race?.id ?? room.sequence });
     }

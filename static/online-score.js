@@ -75,6 +75,19 @@
     return 10;
   }
 
+  const lineStagePoints = Object.freeze([150, 120, 100, 80, 60]);
+
+  function lineStageScore(stage) {
+    return lineStagePoints[stage] ?? 0;
+  }
+
+  function lineAnimationScore(elapsedMs, decayStartMs, totalDurationMs) {
+    if (!Number.isFinite(elapsedMs) || elapsedMs <= decayStartMs) return 150;
+    if (!Number.isFinite(totalDurationMs) || totalDurationMs <= decayStartMs || elapsedMs >= totalDurationMs) return 60;
+    const progress = (elapsedMs - decayStartMs) / (totalDurationMs - decayStartMs);
+    return Math.max(60, Math.min(150, Math.round(150 - 90 * progress)));
+  }
+
   function scoreDiff(diff, tolerance, maxPoints, exactBonus) {
     if (diff === 0) return maxPoints + exactBonus;
     if (diff > tolerance) return 0;
@@ -227,7 +240,7 @@
     return Array.from({ length: count }, (_, i) => Number((answer + (i - offset) * step).toPrecision(12)));
   }
 
-  const api = { rgbToOklab, colourDistance, shinyPoints, questionScore, scoreDiff, validOnlineGuess, scoreOnlineGuess, scoreChoiceGuess, sameStats, hyperDemon, choiceModes, numberChoices, speciesGuessModes, matchesPokemonGuess };
+  const api = { rgbToOklab, colourDistance, shinyPoints, questionScore, lineStagePoints, lineStageScore, lineAnimationScore, scoreDiff, validOnlineGuess, scoreOnlineGuess, scoreChoiceGuess, sameStats, hyperDemon, choiceModes, numberChoices, speciesGuessModes, matchesPokemonGuess };
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.PokedexScoring = api;
 })(globalThis);

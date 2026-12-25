@@ -1,8 +1,10 @@
 (function (root) {
 "use strict";
 
-const { scoreOnlineGuess, scoreChoiceGuess, sameStats, validOnlineGuess, hyperDemon, choiceModes, speciesGuessModes, matchesPokemonGuess } = typeof module === "object" && module.exports
+const { scoreOnlineGuess, scoreChoiceGuess, sameStats, validOnlineGuess, hyperDemon, choiceModes, speciesGuessModes, matchesPokemonGuess, lineStageScore, lineAnimationScore } = typeof module === "object" && module.exports
   ? require("./online-score.js") : root.PokedexScoring;
+const { validLineData, animationSchedule } = typeof module === "object" && module.exports
+  ? require("./line-mode.js") : root.PokedexLine;
 const { defaultLevel: defaultLarpLevel, validLevel: validLarpLevel } = typeof module === "object" && module.exports
   ? require("./larp-roster.js") : root.PokedexLarp;
 const disconnectLimit = 90_000;
@@ -36,9 +38,9 @@ const maxPhoneDescription = 240;
 const maxDoodleVoteSeconds = 60;
 const doodlePhases = ["countdown", "preview", "picking", "drawing", "describing", "phone-guess", "final-guess", "ranking", "reveal"];
 const inkColours = ["#222838", "#ffffff", "#e53d4f", "#f18a31", "#f4ce40", "#39a95c", "#288ce8", "#8450cd", "#ed72aa", "#845632"];
-const modes = new Set(["shadow", "pixel", "shiny", "best", "total", "all", "specific", "stats",
+const modes = new Set(["shadow", "line", "pixel", "shiny", "best", "total", "all", "specific", "stats",
   "height", "weight", "number", "description", "question", "marathon", ...doodleModes]);
-const votableModes = new Set(["shadow", "battle", "shiny", "measurements", "pixel", "dex", "doodle", "marathon"]);
+const votableModes = new Set(["shadow", "line", "battle", "shiny", "measurements", "pixel", "dex", "doodle", "marathon"]);
 
 function randomHex(size) {
   return Array.from(crypto.getRandomValues(new Uint8Array(size)), byte => byte.toString(16).padStart(2, "0")).join("");
@@ -204,6 +206,7 @@ function removePlayer(room, player) {
         updateCounterLead(room, Date.now());
       }
     } else if (room.mode === "question" && room.phase === "guessing" && room.round.active === player.id) nextQuestionPlayer(room, player.id);
+    else if (room.mode === "line" && ["guessing", "line-final"].includes(room.phase)) progressLineRound(room);
     else if (doodleModes.has(room.mode)) doodleProgress(room);
     else revealWhenReady(room);
   }
@@ -255,7 +258,7 @@ function snapshot(room, player) {
     mode: room.mode, matchMode: room.matchMode ?? room.mode, settings: room.settings, sequence: room.sequence, number: room.number,
     larpLevel: room.larpLevel ?? defaultLarpLevel,
     finishers: room.phase === "finished" ? room.finishers : undefined,
-    serverNow: counterActive || room.settings?.modifiers?.includes("hyper-demon") ? Date.now() : undefined,
+    serverNow: counterActive || room.settings?.modifiers?.includes("hyper-demon") || (room.mode === "line" && room.round?.line?.animation && room.phase === "guessing") ? Date.now() : undefined,
     players: room.players.map(({ id, name, avatar, score, wins, total, lives, departed, hyper, counter, modeVote }) =>
       ({ id, name, avatar, score, wins, total, lives, departed,
         modeVote: room.phase === "modes" && !departed ? modeVote : undefined,
@@ -272,11 +275,50 @@ function snapshot(room, player) {
     if (room.phase === "reveal") result.last = lastRound(room);
     return result;
   }
-  if (round && ["guessing", "reveal"].includes(room.phase)) {
+  if (round && ["guessing", "line-final", "reveal"].includes(room.phase)) {
     result.clue = round.clue;
     if (room.phase === "guessing" && hasChoices(room, player)) result.answerChoices = round.answerChoices;
-    result.answered = [...round.guesses.keys(), ...round.timedOut, ...(round.skipped || [])];
-    result.waitingFor = room.players.filter(member => eligible(room, member) && !result.answered.includes(member.id)).map(member => member.id);
+    if (round.line) {
+      const line = round.line;
+      if (line.animation) {
+        const solvedIds = [...line.solved.keys()];
+        const finalIds = [...line.finalGuesses.keys(), ...line.finalTimedOut];
+        result.answered = room.phase === "line-final" ? [...new Set([...solvedIds, ...finalIds])] : solvedIds;
+        result.waitingFor = room.players.filter(member => eligible(room, member) && !line.solved.has(member.id) &&
+          (room.phase !== "line-final" || (!line.finalGuesses.has(member.id) && !line.finalTimedOut.has(member.id)))).map(member => member.id);
+        result.line = {
+          animation: true,
+          startedAt: line.startedAt,
+          totalDurationMs: line.totalDurationMs,
+          decayStartMs: line.decayStartMs,
+          solved: line.solved.has(player.id),
+          solvedPoints: line.solved.get(player.id)?.points,
+          solvedPlayers: solvedIds,
+          finalUsed: line.finalGuesses.has(player.id) || line.finalTimedOut.has(player.id),
+          attempts: line.attempts.get(player.id) || 0,
+          wrongGuesses: line.wrongGuesses[player.id] ?? []
+        };
+      } else {
+        const solvedIds = [...line.solved.keys()];
+        const movedIds = [...line.stageMoves.keys()];
+        result.answered = [...new Set([...solvedIds, ...movedIds])];
+        result.waitingFor = room.players.filter(member => eligible(room, member) && !line.solved.has(member.id) && !line.stageMoves.has(member.id)).map(member => member.id);
+        result.line = {
+          animation: false,
+          stage: line.stage,
+          solved: line.solved.has(player.id),
+          solvedPoints: line.solved.get(player.id)?.points,
+          movedThisStage: line.stageMoves.has(player.id),
+          lastStageMove: line.stageMoves.get(player.id)?.type,
+          pips: line.history[player.id] ?? [],
+          wrongGuesses: line.wrongGuesses[player.id] ?? [],
+          solvedPlayers: solvedIds
+        };
+      }
+    } else {
+      result.answered = [...round.guesses.keys(), ...round.timedOut, ...(round.skipped || [])];
+      result.waitingFor = room.players.filter(member => eligible(room, member) && !result.answered.includes(member.id)).map(member => member.id);
+    }
     result.secondsLeft = secondsLeft(round);
     if (room.mode === "question") {
       result.questions = { ...round.questions, limits: round.limits, active: round.active };
@@ -324,6 +366,48 @@ function openRound(room, body) {
       }
       questions.set(id, answers);
     }
+  }
+  if (room.mode === "line") {
+    if (!validLineData(body.clue?.line)) problem(400, "Could not prepare the Line clue.");
+    const participants = room.players.filter(player => !player.departed && player.lives !== 0).map(player => player.id);
+    const animation = Boolean(room.settings.modifiers?.includes("animation"));
+    const now = Date.now();
+    let line;
+    if (animation) {
+      const schedule = animationSchedule(body.clue.line);
+      const totalDurationMs = Math.round(schedule.totalDuration * 1000);
+      const decayStartMs = Math.round(schedule.decayStart * 1000);
+      line = {
+        animation: true,
+        startedAt: now,
+        totalDurationMs,
+        decayStartMs,
+        solved: new Map(),
+        attempts: new Map(),
+        wrongGuesses: Object.fromEntries(participants.map(id => [id, []])),
+        finalGuesses: new Map(),
+        finalTimedOut: new Set()
+      };
+    } else {
+      line = {
+        animation: false,
+        stage: 0,
+        stageMoves: new Map(),
+        solved: new Map(),
+        history: Object.fromEntries(participants.map(id => [id, []])),
+        wrongGuesses: Object.fromEntries(participants.map(id => [id, []]))
+      };
+    }
+    room.round = {
+      clue: body.clue, answer, line,
+      questions: { used: Object.create(null), history: [] }, questionBank: new Map(), limits: {},
+      guesses: new Map(), timedOut: new Set(), participants
+    };
+    room.phase = "guessing";
+    if (!participants.length) finishLineRound(room);
+    else if (animation) room.round.deadline = now + line.totalDurationMs;
+    else startClock(room);
+    return;
   }
   room.round = {
     clue: body.clue, answer, answerChoices: readChoices(room, room.mode, body, answer),
@@ -1135,6 +1219,87 @@ function canSkipRound(room, player) {
   return !round.ballots.has(player.id) && !round.finalAttempts?.has(player.id) && !round.results.some(result => result.id === player.id);
 }
 
+function finishLineRound(room) {
+  const round = room.round;
+  const line = round.line;
+  round.results = room.players
+    .filter(player => !player.departed && round.participants.includes(player.id))
+    .map(player => {
+      const solved = line.solved.get(player.id);
+      if (solved) {
+        player.score += solved.points;
+        return {
+          id: player.id,
+          guess: solved.guess,
+          points: solved.points,
+          lostLife: false,
+          stage: solved.stage,
+          finalGuess: solved.finalGuess || undefined,
+          elapsedMs: solved.elapsedMs
+        };
+      }
+      const lostLife = player.lives > 0 && player.lives !== null;
+      if (lostLife) player.lives -= 1;
+      const finalEntry = line.finalGuesses?.get(player.id);
+      const timedOut = Boolean(line.finalTimedOut?.has(player.id)) || (!line.animation && line.stageMoves.get(player.id)?.type === "timeout");
+      const skipped = !line.animation && line.stageMoves.get(player.id)?.type === "skip";
+      const lastWrong = line.wrongGuesses[player.id]?.at(-1);
+      return {
+        id: player.id,
+        guess: finalEntry?.guess ?? lastWrong,
+        points: 0,
+        lostLife,
+        timedOut: timedOut || undefined,
+        skipped: skipped || undefined
+      };
+    });
+  delete round.deadline;
+  room.phase = "reveal";
+}
+
+function progressLineRound(room, expired = false) {
+  const round = room.round;
+  const line = round?.line;
+  if (!line || !["guessing", "line-final"].includes(room.phase)) return;
+  const unsolved = room.players.filter(player => eligible(room, player) && !line.solved.has(player.id));
+  if (line.animation) {
+    if (room.phase === "guessing") {
+      if (!unsolved.length) {
+        finishLineRound(room);
+      } else if (expired) {
+        room.phase = "line-final";
+        startClock(room);
+      }
+    } else if (room.phase === "line-final") {
+      if (expired) {
+        for (const player of unsolved) {
+          if (!line.finalGuesses.has(player.id)) line.finalTimedOut.add(player.id);
+        }
+      }
+      if (expired || unsolved.every(player => line.finalGuesses.has(player.id) || line.finalTimedOut.has(player.id))) {
+        finishLineRound(room);
+      }
+    }
+    return;
+  }
+  if (expired) {
+    for (const player of unsolved) {
+      if (!line.stageMoves.has(player.id)) {
+        line.stageMoves.set(player.id, { type: "timeout" });
+        (line.history[player.id] ??= [])[line.stage] = "timeout";
+      }
+    }
+  }
+  if (unsolved.some(player => !line.stageMoves.has(player.id))) return;
+  if (!unsolved.length || line.stage >= 4) {
+    finishLineRound(room);
+  } else {
+    line.stage += 1;
+    line.stageMoves.clear();
+    startClock(room);
+  }
+}
+
 function tick(room, now = Date.now()) {
   if (room.phase === "closed" || room.phase === "finished") return false;
   if (room.phase === "race") return tickRace(room, now);
@@ -1145,12 +1310,14 @@ function tick(room, now = Date.now()) {
   if (eliminated) {
     if (!room.players.some(player => player.lives !== 0 && !player.departed)) finishGame(room, now);
     else if (room.round?.doodle) doodleProgress(room);
+    else if (room.round?.line) progressLineRound(room);
     else revealWhenReady(room);
     touch(room);
   }
   const round = room.round;
   if (!round || round.deadline === undefined || now < round.deadline) return eliminated;
   if (round.doodle) doodleProgress(room, true);
+  else if (round.line) progressLineRound(room, true);
   else if (room.phase === "guessing") {
     if (room.mode === "question") {
       round.timedOut.add(round.active);
@@ -1304,6 +1471,7 @@ function act(room, player, body) {
       requireMode(room, room.mode);
       const modifiers = body.modifiers ?? [];
       const allowed = room.mode === "marathon" ? ["hyper-demon", "spam", "counterattack", "multiple-choice"]
+        : room.mode === "line" ? ["animation"]
         : choiceModes.has(room.mode) ? ["multiple-choice"] : [];
       if (!Array.isArray(modifiers) || modifiers.some(modifier => !allowed.includes(modifier))) problem(400, "Choose available modifiers.");
       const spam = modifiers.includes("spam");
@@ -1334,6 +1502,9 @@ function act(room, player, body) {
         const minutes = body.spamMinutes ?? 2;
         if (!Number.isFinite(minutes) || minutes < 0.01 || minutes > 1440) problem(400, "Enter a Spam Mode match length between 0.01 and 1440 minutes.");
         settings.spamMinutes = minutes;
+      }
+      if (room.mode === "line") {
+        settings.modifiers = [...new Set(modifiers)];
       }
       if (room.mode === "marathon") {
         settings.modifiers = [...new Set(modifiers)];
@@ -1373,6 +1544,62 @@ function act(room, player, body) {
       break;
     case "ask":
     case "guess": {
+      if (room.mode === "line" && body.action === "guess") {
+        requirePhase(room, "guessing", "line-final");
+        if (body.sequence !== room.sequence || !eligible(room, player)) problem(409, "This question is no longer available.");
+        const round = room.round;
+        const line = round.line;
+        if (!validOnlineGuess("line", body.guess)) problem(400, "Enter a valid guess.");
+        if (line.solved.has(player.id)) problem(409, "You already guessed this Pokémon.");
+        const correct = matchesPokemonGuess("line", round.answer, body.guess);
+        if (line.animation) {
+          if (body.phase && body.phase !== room.phase) problem(409, "The animation just finished. Submit your final guess.");
+          if (room.phase === "guessing") {
+            line.attempts.set(player.id, (line.attempts.get(player.id) || 0) + 1);
+            if (correct) {
+              const elapsedMs = Math.max(0, now - line.startedAt);
+              const points = lineAnimationScore(elapsedMs, line.decayStartMs, line.totalDurationMs);
+              line.solved.set(player.id, { points, elapsedMs, finalGuess: false, guess: body.guess });
+              progressLineRound(room);
+              touch(room);
+              return { correct: true, points };
+            }
+            const wrong = line.wrongGuesses[player.id] ??= [];
+            wrong.push(body.guess);
+            if (wrong.length > 20) wrong.shift();
+            touch(room);
+            return { correct: false };
+          }
+          // line-final phase: one final guess
+          if (line.finalGuesses.has(player.id) || line.finalTimedOut.has(player.id)) problem(409, "You have used your final guess.");
+          line.finalGuesses.set(player.id, { guess: body.guess, correct });
+          if (correct) {
+            line.solved.set(player.id, { points: 60, elapsedMs: line.totalDurationMs, finalGuess: true, guess: body.guess });
+          }
+          progressLineRound(room);
+          touch(room);
+          return { correct, points: correct ? 60 : 0, finalGuess: true };
+        }
+        // Normal 5-round Line mode
+        requirePhase(room, "guessing");
+        if (line.stageMoves.has(player.id)) problem(409, "You already acted in this stage.");
+        const stage = line.stage;
+        if (correct) {
+          const points = lineStageScore(stage);
+          line.solved.set(player.id, { stage, points, guess: body.guess });
+          line.stageMoves.set(player.id, { type: "solved", guess: body.guess });
+          (line.history[player.id] ??= [])[stage] = "solved";
+          progressLineRound(room);
+          touch(room);
+          return { correct: true, points, stage };
+        }
+        line.stageMoves.set(player.id, { type: "wrong", guess: body.guess });
+        (line.history[player.id] ??= [])[stage] = "wrong";
+        (line.wrongGuesses[player.id] ??= []).push(body.guess);
+        progressLineRound(room);
+        touch(room);
+        return { correct: false, stage };
+      }
       requirePhase(room, "guessing");
       if (body.sequence !== room.sequence || !eligible(room, player)) problem(409, "This question is no longer available.");
       const round = room.round;
@@ -1404,6 +1631,15 @@ function act(room, player, body) {
       break;
     }
     case "skip": {
+      if (room.mode === "line" && room.phase === "guessing" && room.round?.line && !room.round.line.animation) {
+        if (body.sequence !== room.sequence || !eligible(room, player)) problem(409, "This round cannot be skipped.");
+        const line = room.round.line;
+        if (line.solved.has(player.id) || line.stageMoves.has(player.id)) problem(409, "You already acted in this stage.");
+        line.stageMoves.set(player.id, { type: "skip" });
+        (line.history[player.id] ??= [])[line.stage] = "skip";
+        progressLineRound(room);
+        break;
+      }
       if (body.sequence !== room.sequence || !canSkipRound(room, player)) problem(409, "This round cannot be skipped.");
       (room.round.skipped ??= new Set()).add(player.id);
       hyperDemon.adjust(player, Date.now(), 0, true);
@@ -1432,7 +1668,7 @@ function act(room, player, body) {
       }
       break;
     case "end":
-      requirePhase(room, "preparing", "guessing", "race", ...doodlePhases);
+      requirePhase(room, "preparing", "guessing", "line-final", "race", ...doodlePhases);
       if (body.sequence !== room.sequence) problem(409, "This game is no longer current.");
       finishGame(room);
       break;
