@@ -4,9 +4,9 @@
   const ANALYSIS_SIZE = 220;
   const FFT_SAMPLES = 2048;
   const DRAW_SAMPLES = 4096;
-  const MAX_FINALE_HARMONICS = 340;
+  const MAX_FINALE_HARMONICS = 420;
   const TARGET_ERRORS = [30, 22, 15, 9, 4];
-  const FINALE_ERROR = 0.7;
+  const FINALE_ERROR = 0.6;
   const STAGE_TIMINGS = [
     { grow: 0.5, draw: 3.5, hold: 0.8 },
     { grow: 1.0, draw: 4.5, hold: 0.8 },
@@ -230,31 +230,32 @@
     return contours;
   }
 
-  // Extract strong internal line-art edges using color Sobel + NMS + hysteresis + 8-neighbor tracing.
+  // Extract strong internal line-art edges using color Sobel + dark-outline boost + NMS + hysteresis + 8-neighbor tracing.
   function extractInternalEdges(imageData, mask, outerPerimeter) {
     const { data, width, height } = imageData;
     const size = width * height;
 
-    // Erode opaque mask by 2px so internal edges stay away from the outer silhouette boundary.
-    let interior = new Uint8Array(mask);
-    for (let pass = 0; pass < 2; pass++) {
-      const eroded = new Uint8Array(size);
-      for (let y = 1; y < height - 1; y++) {
-        const row = y * width;
-        for (let x = 1; x < width - 1; x++) {
-          const i = row + x;
-          if (interior[i] && interior[i - 1] && interior[i + 1] &&
-              interior[i - width] && interior[i + width] &&
-              interior[i - width - 1] && interior[i - width + 1] &&
-              interior[i + width - 1] && interior[i + width + 1]) {
-            eroded[i] = 1;
-          }
+    // Erode opaque mask by 1px so internal edges reach close to the outer silhouette without duplicating it.
+    const interior = new Uint8Array(size);
+    for (let y = 1; y < height - 1; y++) {
+      const row = y * width;
+      for (let x = 1; x < width - 1; x++) {
+        const i = row + x;
+        if (mask[i] && mask[i - 1] && mask[i + 1] && mask[i - width] && mask[i + width]) {
+          interior[i] = 1;
         }
       }
-      interior = eroded;
     }
 
-    // 3x3 Color Sobel gradient magnitude + quantized direction (0..3).
+    // Precompute luminance for dark ink-line emphasis
+    const lum = new Float32Array(size);
+    for (let i = 0; i < size; i++) {
+      if (!mask[i]) continue;
+      const p = i * 4;
+      lum[i] = 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2];
+    }
+
+    // 3x3 Color Sobel gradient magnitude + dark-line boost + quantized direction (0..3).
     const mag = new Float32Array(size);
     const dir = new Uint8Array(size);
     for (let y = 1; y < height - 1; y++) {
@@ -273,7 +274,9 @@
           else if (c === 1) { gxSum += gx * 0.587; gySum += gy * 0.587; }
           else { gxSum += gx * 0.114; gySum += gy * 0.114; }
         }
-        const m = Math.sqrt(magSq) * 0.57735;
+        const nbMean = (lum[idx - width] + lum[idx + width] + lum[idx - 1] + lum[idx + 1]) * 0.25;
+        const darkBoost = Math.max(0, nbMean - lum[idx]) * 1.4;
+        const m = Math.sqrt(magSq) * 0.57735 + darkBoost;
         mag[idx] = m;
         if (m > 0) {
           let angle = Math.atan2(gySum, gxSum) * (180 / Math.PI);
@@ -311,7 +314,7 @@
 
     if (nonzero.length < 16) return [];
     nonzero.sort((a, b) => a - b);
-    const high = Math.max(68, nonzero[Math.floor(nonzero.length * 0.80)]);
+    const high = Math.max(72, nonzero[Math.floor(nonzero.length * 0.80)]);
     const low = high * 0.45;
 
     // Hysteresis edge linking
@@ -369,7 +372,6 @@
           const dx = nx - x;
           const dy = ny - y;
           const dist = (dx !== 0 && dy !== 0) ? 1.414 : 1;
-          // Prefer straighter continuation and 4-connected neighbors
           const dot = prevDx === 0 && prevDy === 0 ? 0 : (dx * prevDx + dy * prevDy) / dist;
           const score = dot * 3 - dist + nms[nb] * 0.002;
           if (score > bestScore) {
@@ -394,7 +396,7 @@
         if (!edge[i] || visited[i]) continue;
         if (pass === 0 && neighborCount(i) !== 1) continue;
         const traced = traceFrom(i);
-        if (traced.points.length >= 9) rawChains.push(traced);
+        if (traced.points.length >= 8) rawChains.push(traced);
       }
     }
 
@@ -402,135 +404,143 @@
     const scored = [];
     for (const { points, meanGrad } of rawChains) {
       const len = polylineLength(points, false);
-      if (len < 11) continue;
-      const closed = Math.hypot(points[0][0] - points[points.length - 1][0], points[0][1] - points[points.length - 1][1]) <= 3;
+      if (len < 10) continue;
+      const closed = Math.hypot(points[0][0] - points[points.length - 1][0], points[0][1] - points[points.length - 1][1]) <= 3.5;
       const smoothed = smoothPolyline(points, closed, 1);
-      const simplified = rdpSimplify(smoothed, 0.9);
+      const simplified = rdpSimplify(smoothed, 0.95);
       if (simplified.length >= 2) {
-        scored.push({ points: simplified, closed, length: len, score: len * (0.4 + meanGrad / 255) });
+        scored.push({
+          points: simplified,
+          closed,
+          length: len,
+          walkCost: closed ? len : len * 2,
+          score: len * (0.4 + meanGrad / 255)
+        });
       }
     }
 
     scored.sort((a, b) => b.score - a.score);
-    const budget = outerPerimeter * 1.45;
+    const budget = outerPerimeter * 1.65;
     const kept = [];
     let used = 0;
     for (const item of scored) {
-      if (kept.length >= 28 || (used + item.length > budget && kept.length >= 4)) break;
-      kept.push({ points: item.points, closed: item.closed });
-      used += item.length;
+      if (kept.length >= 24 || (used + item.walkCost > budget && kept.length >= 4)) break;
+      kept.push({ points: item.points, closed: item.closed, length: item.length, required: false });
+      used += item.walkCost;
     }
     return kept;
   }
 
-  // Order contours with greedy nearest-neighbor TSP (rotating closed contours to best entry point).
-  function orderAndConnectContours(contours) {
-    if (!contours.length) return { samples: [], runs: { firstDown: true, edges: [] } };
+  // Build ONE continuous, unbroken closed single-line walk with ZERO pen-up gaps (matching Epicydle).
+  // Uses Prim's minimum-bridge splicing: secondary loops and internal lines branch cleanly off the
+  // closest point on the growing walk and retrace back out so every segment is consecutive and solid.
+  function buildContinuousWalk(outerContours, internalChains) {
+    if (!outerContours.length) return { samples: [], runs: { firstDown: true, edges: [] } };
 
-    const remaining = contours.map(c => ({ points: c.points.slice(), closed: c.closed }));
-    const ordered = [remaining.shift()];
+    // Rotate primary outer silhouette so the walk begins cleanly at the topmost vertex.
+    const primary = outerContours[0].points.slice();
+    let topIdx = 0;
+    for (let i = 1; i < primary.length; i++) {
+      if (primary[i][1] < primary[topIdx][1] || (primary[i][1] === primary[topIdx][1] && primary[i][0] < primary[topIdx][0])) {
+        topIdx = i;
+      }
+    }
+    let walk = [...primary.slice(topIdx), ...primary.slice(0, topIdx)];
 
-    while (remaining.length) {
-      const prev = ordered[ordered.length - 1];
-      const curEnd = prev.closed ? prev.points[0] : prev.points[prev.points.length - 1];
-      let bestIdx = 0;
-      let bestDist = Infinity;
+    const pool = [
+      ...outerContours.slice(1).map(c => ({ points: c.points.slice(), closed: true, length: polylineLength(c.points, true), required: true })),
+      ...internalChains.map(c => ({ points: c.points.slice(), closed: c.closed, length: c.length, required: false }))
+    ];
+
+    while (pool.length) {
+      let bestPoolIdx = -1;
+      let bestWalkIdx = 0;
+      let bestDistSq = Infinity;
       let bestFlip = false;
       let bestRotate = 0;
 
-      for (let i = 0; i < remaining.length; i++) {
-        const cand = remaining[i];
+      // Sample walk vertices slightly only if walk grows very large (keeps exact nearest search < 1ms)
+      const walkStride = walk.length > 600 ? 2 : 1;
+
+      for (let i = 0; i < pool.length; i++) {
+        const cand = pool[i];
+        const pts = cand.points;
         if (cand.closed) {
-          const step = Math.max(1, Math.floor(cand.points.length / 24));
-          for (let j = 0; j < cand.points.length; j += step) {
-            const p = cand.points[j];
-            const d = (p[0] - curEnd[0]) ** 2 + (p[1] - curEnd[1]) ** 2;
-            if (d < bestDist) {
-              bestDist = d;
-              bestIdx = i;
-              bestRotate = j;
-              bestFlip = false;
+          const ptStride = Math.max(1, Math.floor(pts.length / 28));
+          for (let j = 0; j < pts.length; j += ptStride) {
+            const p = pts[j];
+            for (let w = 0; w < walk.length; w += walkStride) {
+              const d = (p[0] - walk[w][0]) ** 2 + (p[1] - walk[w][1]) ** 2;
+              if (d < bestDistSq) {
+                bestDistSq = d;
+                bestPoolIdx = i;
+                bestWalkIdx = w;
+                bestRotate = j;
+                bestFlip = false;
+              }
             }
           }
         } else {
-          const start = cand.points[0];
-          const end = cand.points[cand.points.length - 1];
-          const dStart = (start[0] - curEnd[0]) ** 2 + (start[1] - curEnd[1]) ** 2;
-          const dEnd = (end[0] - curEnd[0]) ** 2 + (end[1] - curEnd[1]) ** 2;
-          if (dStart < bestDist) {
-            bestDist = dStart;
-            bestIdx = i;
-            bestFlip = false;
-            bestRotate = 0;
-          }
-          if (dEnd < bestDist) {
-            bestDist = dEnd;
-            bestIdx = i;
-            bestFlip = true;
-            bestRotate = 0;
+          const start = pts[0];
+          const end = pts[pts.length - 1];
+          for (let w = 0; w < walk.length; w += walkStride) {
+            const wp = walk[w];
+            const dStart = (start[0] - wp[0]) ** 2 + (start[1] - wp[1]) ** 2;
+            if (dStart < bestDistSq) {
+              bestDistSq = dStart;
+              bestPoolIdx = i;
+              bestWalkIdx = w;
+              bestFlip = false;
+              bestRotate = 0;
+            }
+            const dEnd = (end[0] - wp[0]) ** 2 + (end[1] - wp[1]) ** 2;
+            if (dEnd < bestDistSq) {
+              bestDistSq = dEnd;
+              bestPoolIdx = i;
+              bestWalkIdx = w;
+              bestFlip = true;
+              bestRotate = 0;
+            }
           }
         }
       }
 
-      const chosen = remaining.splice(bestIdx, 1)[0];
-      if (chosen.closed && bestRotate > 0) {
-        chosen.points = [...chosen.points.slice(bestRotate), ...chosen.points.slice(0, bestRotate)];
-      } else if (!chosen.closed && bestFlip) {
-        chosen.points.reverse();
+      if (bestPoolIdx === -1) break;
+      const chosen = pool.splice(bestPoolIdx, 1)[0];
+      const dist = Math.sqrt(bestDistSq);
+
+      // Skip tiny isolated internal specks that would require a long bridge across blank interior
+      if (!chosen.required && dist > (chosen.length >= 26 ? 26 : 15)) continue;
+
+      const anchor = walk[bestWalkIdx];
+      let detour;
+      if (chosen.closed) {
+        const rot = bestRotate > 0
+          ? [...chosen.points.slice(bestRotate), ...chosen.points.slice(0, bestRotate)]
+          : chosen.points;
+        // Branch to loop start, trace full loop once, return to anchor
+        detour = [...rot, rot[0], anchor];
+      } else {
+        const oriented = bestFlip ? chosen.points.slice().reverse() : chosen.points;
+        // Branch along feature polyline and retrace cleanly back to anchor
+        detour = [...oriented, ...oriented.slice(0, -1).reverse(), anchor];
       }
-      ordered.push(chosen);
+      walk.splice(bestWalkIdx + 1, 0, ...detour);
     }
 
-    // Build segment list with pen-down / pen-up flags.
+    // Build closed continuous segments (every single segment is pen-down, zero gaps)
     const segments = [];
     let totalLen = 0;
-    const pushSeg = (a, b, down) => {
+    for (let i = 0; i < walk.length; i++) {
+      const a = walk[i];
+      const b = walk[(i + 1) % walk.length];
       const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
-      if (len < 1e-4) return;
-      segments.push({ ax: a[0], ay: a[1], bx: b[0], by: b[1], start: totalLen, len, down });
+      if (len < 1e-4) continue;
+      segments.push({ ax: a[0], ay: a[1], bx: b[0], by: b[1], start: totalLen, len });
       totalLen += len;
-    };
-
-    const JUMP_THRESHOLD = 3.2;
-    let lastPt = null;
-    let firstPt = null;
-
-    for (const contour of ordered) {
-      const pts = contour.points;
-      if (pts.length < 2) continue;
-      if (!firstPt) firstPt = pts[0];
-      if (lastPt) {
-        const gap = Math.hypot(pts[0][0] - lastPt[0], pts[0][1] - lastPt[1]);
-        if (gap > 1e-3) pushSeg(lastPt, pts[0], gap <= JUMP_THRESHOLD);
-      }
-      for (let i = 1; i < pts.length; i++) {
-        pushSeg(pts[i - 1], pts[i], true);
-      }
-      if (contour.closed) {
-        pushSeg(pts[pts.length - 1], pts[0], true);
-        lastPt = pts[0];
-      } else {
-        lastPt = pts[pts.length - 1];
-      }
-    }
-
-    if (firstPt && lastPt) {
-      const closingGap = Math.hypot(firstPt[0] - lastPt[0], firstPt[1] - lastPt[1]);
-      if (closingGap > 1e-3) pushSeg(lastPt, firstPt, closingGap <= JUMP_THRESHOLD);
     }
 
     if (!segments.length || totalLen <= 0) return { samples: [], runs: { firstDown: true, edges: [] } };
-
-    // Extract normalized pen-down / pen-up toggle positions
-    const firstDown = segments[0].down;
-    const edges = [];
-    let prevDown = firstDown;
-    for (let i = 1; i < segments.length; i++) {
-      if (segments[i].down !== prevDown) {
-        edges.push(roundNum(segments[i].start / totalLen, 5));
-        prevDown = segments[i].down;
-      }
-    }
 
     // Uniform arc-length resampling to FFT_SAMPLES points
     const samples = new Array(FFT_SAMPLES);
@@ -548,7 +558,7 @@
       ];
     }
 
-    return { samples, runs: { firstDown, edges } };
+    return { samples, runs: { firstDown: true, edges: [] } };
   }
 
   function buildLineData(image) {
@@ -603,20 +613,18 @@
     if (!rawSilhouettes.length) return null;
 
     const primaryPerim = polylineLength(rawSilhouettes[0], true);
-    const contours = [];
+    const outerContours = [];
     for (let i = 0; i < rawSilhouettes.length; i++) {
       const perim = polylineLength(rawSilhouettes[i], true);
       if (i > 0 && perim < Math.max(18, primaryPerim * 0.06)) continue;
       const smoothed = smoothPolyline(rawSilhouettes[i], true, 2);
-      const simplified = rdpSimplify(smoothed, 0.75);
-      if (simplified.length >= 4) contours.push({ points: simplified, closed: true });
+      const simplified = rdpSimplify(smoothed, 0.8);
+      if (simplified.length >= 4) outerContours.push({ points: simplified, closed: true });
     }
-    if (!contours.length) return null;
+    if (!outerContours.length) return null;
 
     const internalEdges = extractInternalEdges(imgData, mask, primaryPerim);
-    for (const edge of internalEdges) contours.push(edge);
-
-    const { samples, runs } = orderAndConnectContours(contours);
+    const { samples, runs } = buildContinuousWalk(outerContours, internalEdges);
     if (samples.length !== FFT_SAMPLES) return null;
 
     // Normalize coordinates to centered [-0.82, 0.82] square preserving aspect ratio
@@ -905,7 +913,7 @@
       return { joints, penX: x, penY: y };
     }
 
-    function drawTrail(curve, maxTau, palette, alphaScale = 1, glowOverride) {
+    function drawTrail(curve, maxTau, palette, alphaScale = 1, glowOverride, tip) {
       if (!curve || maxTau <= 0 || alphaScale <= 0.004) return;
       const half = cssSize * 0.5;
       const k = cssSize / 520;
@@ -941,7 +949,7 @@
         }
       }
 
-      const traceRuns = (runs) => {
+      const traceRuns = (runs, attachTip) => {
         ctx.beginPath();
         for (let r = 0; r < runs.length; r++) {
           const [start, end] = runs[r];
@@ -951,15 +959,18 @@
             const idx = i % DRAW_SAMPLES;
             ctx.lineTo(half + re[idx] * half, half + im[idx] * half);
           }
+          if (attachTip && tip && r === runs.length - 1 && maxTau < 1) {
+            ctx.lineTo(tip.x, tip.y);
+          }
         }
       };
 
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
 
-      // Pen-up jump segments (subtle)
+      // Pen-up jump segments (only present if legacy clue data includes edges)
       if (upRuns.length) {
-        traceRuns(upRuns);
+        traceRuns(upRuns, false);
         ctx.strokeStyle = palette.trail;
         ctx.lineWidth = Math.max(1, 1.5 * k);
         ctx.globalAlpha = 0.2 * alphaScale;
@@ -968,7 +979,7 @@
 
       // Pen-down contours (glow + crisp core)
       if (downRuns.length) {
-        traceRuns(downRuns);
+        traceRuns(downRuns, true);
         ctx.strokeStyle = palette.trail;
         ctx.lineWidth = Math.max(4, 10 * k);
         ctx.globalAlpha = (glowOverride ?? palette.glowAlpha) * alphaScale;
@@ -1210,7 +1221,7 @@
       const pose = computePose(drawN, drawTau, growPrev, growProg);
       if (mechAlpha > 0) drawMechanism(pose, palette, mechAlpha);
       if (oldCurve && oldAlpha > 0) drawTrail(oldCurve, 1, palette, oldAlpha);
-      if (drawTau > 0) drawTrail(getCurve(drawN), drawTau, palette, 1, glowOverride);
+      if (drawTau > 0) drawTrail(getCurve(drawN), drawTau, palette, 1, glowOverride, { x: pose.penX, y: pose.penY });
       // Draw pen dot on top of trail
       if (mechAlpha > 0) {
         const k = cssSize / 520;
