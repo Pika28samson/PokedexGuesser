@@ -4,9 +4,9 @@
   const ANALYSIS_SIZE = 220;
   const FFT_SAMPLES = 2048;
   const DRAW_SAMPLES = 4096;
-  const MAX_FINALE_HARMONICS = 420;
+  const MAX_FINALE_HARMONICS = FFT_SAMPLES - 1;
   const TARGET_ERRORS = [30, 22, 15, 9, 4];
-  const FINALE_ERROR = 0.6;
+  const FINALE_ERROR = 0.3;
   const STAGE_TIMINGS = [
     { grow: 0.5, draw: 3.5, hold: 0.8 },
     { grow: 1.0, draw: 4.5, hold: 0.8 },
@@ -677,9 +677,10 @@
       errors[i + 1] = 100 * Math.sqrt(residual);
     }
 
-    // Choose finale N (up to MAX_FINALE_HARMONICS)
-    let finaleN = MAX_FINALE_HARMONICS;
-    for (let n = 12; n <= Math.min(terms.length, MAX_FINALE_HARMONICS); n++) {
+    // Choose finale N reaching at least 99.7% accuracy (error <= 0.3%)
+    const maxFinaleN = Math.min(terms.length, MAX_FINALE_HARMONICS);
+    let finaleN = maxFinaleN;
+    for (let n = 12; n <= maxFinaleN; n++) {
       if (errors[n] <= FINALE_ERROR) {
         finaleN = n;
         break;
@@ -1339,7 +1340,7 @@
   function validLineData(data) {
     if (!data || typeof data !== "object") return false;
     if (!Array.isArray(data.anchor) || data.anchor.length !== 2 || !data.anchor.every(Number.isFinite)) return false;
-    if (!Array.isArray(data.harmonics) || data.harmonics.length < 4 || data.harmonics.length > 500) return false;
+    if (!Array.isArray(data.harmonics) || data.harmonics.length < 4 || data.harmonics.length > FFT_SAMPLES) return false;
     if (!data.harmonics.every(h => Array.isArray(h) && h.length === 3 && Number.isInteger(h[0]) && Number.isFinite(h[1]) && Number.isFinite(h[2]))) return false;
     if (!Array.isArray(data.steps) || data.steps.length !== 5) return false;
     for (const s of data.steps) {
