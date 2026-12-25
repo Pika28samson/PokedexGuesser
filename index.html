@@ -1699,6 +1699,95 @@
       #gameScreen .doodle-gallery > article { padding: 6px; }
       #gameScreen .doodle-reference img { width: min(22vw, 13svh); }
       #gameScreen .doodle-preview .doodle-reference img { width: min(58vw, 42svh, 270px); }
+      #gameScreen[data-round-kind="line"] .prompt {
+        max-height: none;
+        overflow: visible;
+        padding: 6px 8px;
+      }
+      #gameScreen[data-round-kind="line"] .line-stage {
+        width: min(100%, max(140px, calc(100dvh - 360px)), 400px);
+        gap: 4px;
+      }
+      #gameScreen[data-round-kind="line"]:not([data-line-animation="offline"]):has(#lineHistory:not(.hide)) .line-stage {
+        width: min(100%, max(135px, calc(100dvh - 392px)), 380px);
+      }
+      #gameScreen[data-round-kind="line"]:not([data-line-animation="offline"]):has(#feedback:not(.hide)) .line-stage {
+        width: min(100%, max(135px, calc(100dvh - 395px)), 380px);
+      }
+      #gameScreen[data-round-kind="line"]:not([data-line-animation="offline"]):has(#lineHistory:not(.hide)):has(#feedback:not(.hide)) .line-stage {
+        width: min(100%, max(130px, calc(100dvh - 420px)), 360px);
+      }
+      #gameScreen[data-round-kind="line"][data-line-animation="offline"] .line-stage {
+        width: min(100%, max(180px, calc(100dvh - 235px)), 420px);
+      }
+      #gameScreen[data-round-kind="line"][data-line-animation="offline"]:has(#feedback:not(.hide)) .line-stage {
+        width: min(100%, max(150px, calc(100dvh - 335px)), 370px);
+      }
+      #gameScreen[data-round-kind="line"]:not([data-line-animation="offline"]):has(#feedback .round-result) .line-stage {
+        width: min(100%, max(130px, calc(100dvh - 485px)), 320px);
+      }
+      #gameScreen[data-round-kind="line"] .line-hud {
+        font-size: .82rem;
+        gap: 6px;
+      }
+      #gameScreen[data-round-kind="line"] .line-badge {
+        font-size: .74rem;
+        padding: 1px 7px;
+      }
+      #gameScreen[data-round-kind="line"] .line-pips { gap: 6px; }
+      #gameScreen[data-round-kind="line"] .line-pip {
+        width: 16px;
+        height: 16px;
+        border-radius: 4px;
+      }
+      #gameScreen[data-round-kind="line"] .line-history {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        overscroll-behavior-inline: contain;
+        gap: 4px;
+        font-size: .76rem;
+      }
+      #gameScreen[data-round-kind="line"] .line-guess-chip {
+        flex: none;
+        padding: 2px 7px;
+      }
+      #gameScreen[data-round-kind="line"] #feedback {
+        min-height: 0;
+        padding: 5px 8px;
+        font-size: .8rem;
+        line-height: 1.25;
+      }
+      #gameScreen[data-round-kind="line"] #feedback:not(:has(.round-result)) {
+        padding: 4px 8px;
+        font-size: .78rem;
+      }
+      #gameScreen[data-round-kind="line"] .round-result {
+        gap: 5px;
+      }
+      #gameScreen[data-round-kind="line"] .answer-reveal {
+        grid-template-columns: 44px 1fr;
+        gap: 8px;
+        padding: 5px 7px;
+      }
+      #gameScreen[data-round-kind="line"] .answer-reveal img {
+        width: 44px;
+        height: 44px;
+      }
+      #gameScreen[data-round-kind="line"] .answer-reveal h3 {
+        font-size: .96rem;
+      }
+      #gameScreen[data-round-kind="line"] .result-list {
+        max-height: 82px;
+        overflow-y: auto;
+      }
+      #gameScreen[data-round-kind="line"] .result-list .answer-row {
+        padding: 4px 6px;
+        font-size: .78rem;
+      }
+      #gameScreen[data-round-kind="line"] .result-message {
+        margin-top: 1px;
+        font-size: .76rem;
+      }
     }
 
     @media (max-width: 820px) and (max-height: 660px) {
@@ -1743,6 +1832,13 @@
       #gameScreen .doodle-panel:has(.doodle-palette) > .doodle-toolbar { grid-column: 2; }
       #gameScreen .doodle-panel:has(.doodle-palette) > .doodle-guess-feed { grid-column: 1 / -1; }
       #gameScreen .doodle-ranking > .doodle-toolbar, #gameScreen #doodleNext { order: -1; }
+      #gameScreen[data-round-kind="line"] .prompt { max-height: none; overflow: visible; }
+      #gameScreen[data-round-kind="line"] .line-stage {
+        width: min(100%, max(140px, calc(100dvh - 190px)), 320px);
+      }
+      #gameScreen[data-round-kind="line"][data-line-animation="offline"] .line-stage {
+        width: min(100%, max(150px, calc(100dvh - 135px)), 340px);
+      }
     }
     .round-mode {
       grid-area: 1 / 1;
@@ -3817,7 +3913,7 @@
 ]
   </script>
   <script src="./static/online-score.js?v=13"></script>
-  <script src="./static/line-mode.js?v=2"></script>
+  <script src="./static/line-mode.js?v=3"></script>
   <script src="./static/larp-roster.js?v=1"></script>
   <script>
     const { shinyPoints, questionScore, lineStageScore, lineAnimationScore, scoreOnlineGuess, scoreChoiceGuess, hyperDemon, choiceModes, numberChoices,
@@ -4024,6 +4120,8 @@
     function screen(id) {
       if (id !== "gameScreen") {
         destroyLinePlayer();
+        delete $("gameScreen").dataset.lineAnimation;
+        $("hud").classList.remove("hide");
         crownChanges.clear();
         lastCrownNow = -Infinity;
       }
@@ -5019,6 +5117,14 @@
     }
 
     function renderHud(nextPlayer) {
+      const hideHud = Boolean(game && game.kind === "line" && game.animationMode && !window.OnlineGame?.active());
+      $("hud").classList.toggle("hide", hideHud);
+      if (hideHud) {
+        $("gameScreen").dataset.lineAnimation = "offline";
+        $("hud").replaceChildren();
+        return;
+      }
+      delete $("gameScreen").dataset.lineAnimation;
       const counterAttack = game.players.some(player => player.counter);
       const now = Date.now() - (game.hyperClockOffset ?? 0);
       $("hud").innerHTML = game.players.map((player, index) => {

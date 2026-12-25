@@ -824,17 +824,21 @@
     let dpr = 1;
     function resize() {
       const rect = canvasWrap.getBoundingClientRect();
-      const side = Math.max(180, Math.round(rect.width || 420));
+      const side = Math.max(120, Math.round(rect.width || 320));
       dpr = Math.min(window.devicePixelRatio || 1, 2);
       if (side !== cssSize || canvas.width !== Math.round(side * dpr)) {
         cssSize = side;
         canvas.width = Math.round(side * dpr);
         canvas.height = Math.round(side * dpr);
+        return true;
       }
+      return false;
     }
     resize();
 
-    const resizeObserver = typeof ResizeObserver !== "undefined" ? new ResizeObserver(resize) : null;
+    const resizeObserver = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => {
+      if (resize() && !destroyed && rafId === null) renderFrame(performance.now());
+    }) : null;
     resizeObserver?.observe(canvasWrap);
 
     let destroyed = false;
