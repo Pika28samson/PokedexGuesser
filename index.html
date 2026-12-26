@@ -1171,6 +1171,10 @@
       color: var(--danger-ink);
       font-weight: 700;
     }
+    .line-guess-by {
+      opacity: .78;
+      font-weight: 600;
+    }
 
     .big-number {
       font-size: clamp(4rem, 13vw, 9rem);
@@ -4089,13 +4093,42 @@
     }
     function renderLineHistory(guesses) {
       const container = $("lineHistory");
-      const items = guesses || [];
-      container.classList.toggle("hide", !items.length);
-      if (!items.length) {
-        container.replaceChildren();
+      const raw = guesses || [];
+      const grouped = [];
+      const byName = new Map();
+      for (const entry of raw) {
+        const name = typeof entry === "string" ? entry : entry?.name;
+        if (!name) continue;
+        const by = typeof entry === "object" && entry?.by ? entry.by : "";
+        let item = byName.get(name);
+        if (!item) {
+          item = { name, players: [] };
+          byName.set(name, item);
+          grouped.push(item);
+        }
+        if (by && !item.players.includes(by)) item.players.push(by);
+      }
+      container.classList.toggle("hide", !grouped.length);
+      if (!grouped.length) {
+        if (container.dataset.key) {
+          container.replaceChildren();
+          delete container.dataset.key;
+        }
         return;
       }
-      container.innerHTML = items.map(name => `<span class="line-guess-chip">✕ ${escapeHtml(name)}</span>`).join("");
+      const key = grouped.map(item => `${item.name}\0${item.players.join(",")}`).join("\n");
+      if (container.dataset.key === key) return;
+      const hadItems = Boolean(container.dataset.key);
+      container.dataset.key = key;
+      container.innerHTML = grouped.map(item => {
+        const suffix = item.players.length
+          ? ` <span class="line-guess-by">(${escapeHtml(item.players.join(", "))})</span>`
+          : "";
+        return `<span class="line-guess-chip">✕ ${escapeHtml(item.name)}${suffix}</span>`;
+      }).join("");
+      if (hadItems && container.scrollWidth > container.clientWidth) {
+        container.scrollLeft = container.scrollWidth;
+      }
     }
     let entryNamePattern;
     let eliminationTimer;
@@ -5027,7 +5060,7 @@
         $("skipRound").textContent = "Skip";
         $("skipRound").classList.remove("hide");
         renderAnswerControls();
-        renderLineHistory(game.line.playerStates[game.active]?.wrongGuesses);
+        renderLineHistory(game.line.sharedWrongGuesses);
         $("quizLayout").classList.remove("hide");
         resetCompactGameScroll();
         return;
@@ -5378,6 +5411,7 @@
         stageMoves: new Map(),
         stageSummary: false,
         finished: false,
+        sharedWrongGuesses: [],
         playerStates: Object.fromEntries(activePlayers().map(({ index }) => [index, {
           solved: false,
           points: 0,
@@ -6185,14 +6219,17 @@
           return;
         }
         state.pips[stage] = actionType === "skip" ? "skip" : "wrong";
-        if (guess) state.wrongGuesses.push(guess.display);
+        if (guess) {
+          state.wrongGuesses.push(guess.display);
+          game.line.sharedWrongGuesses.push({ name: guess.display });
+        }
         if (stage < 4) {
           game.line.stage += 1;
           selectedPokemon = null;
           $("pokemonSearch").value = "";
           $("suggestions").classList.remove("active");
           linePlayer?.setStep(game.line.stage, state.pips);
-          renderLineHistory(state.wrongGuesses);
+          renderLineHistory(game.line.sharedWrongGuesses);
           $("roundMeta").textContent = `Mini-round ${game.line.stage + 1} of 5 · Worth ${lineStageScore(game.line.stage)} points`;
           $("feedback").textContent = actionType === "skip"
             ? `Skipped mini-round ${stage + 1}. Moving to mini-round ${game.line.stage + 1} of 5.`
@@ -6231,7 +6268,8 @@
         } else {
           state.pips[stage] = "wrong";
           state.wrongGuesses.push(move.guess.display);
-          summaryItems.push(`${escapeHtml(name)} guessed wrong`);
+          game.line.sharedWrongGuesses.push({ name: move.guess.display, by: name });
+          summaryItems.push(`${escapeHtml(name)} guessed ${escapeHtml(move.guess.display)}`);
         }
       }
 
@@ -6242,6 +6280,7 @@
       }
 
       game.line.stageSummary = true;
+      renderLineHistory(game.line.sharedWrongGuesses);
       $("feedback").innerHTML = `<strong>Mini-round ${stage + 1} of 5 complete</strong><p class="result-message">${summaryItems.join(" · ")}</p>`;
       finishTurn();
       $("nextRound").textContent = `Start mini-round ${stage + 2} of 5`;
@@ -7096,10 +7135,10 @@
   </script>
   <div class="emote-stream" id="emoteStream" aria-live="polite"></div>
   <script src="./static/invite-qr.js?v=2"></script>
-  <script src="./static/online-webrtc.js?v=3"></script>
+  <script src="./static/online-webrtc.js?v=4"></script>
   <script src="./static/emotes.js?v=15"></script>
-  <script src="./static/online-room.js?v=49"></script>
+  <script src="./static/online-room.js?v=50"></script>
   <script src="./static/online-doodle.js?v=18"></script>
-  <script src="./static/online.js?v=68"></script>
+  <script src="./static/online.js?v=71"></script>
 </body>
 </html>

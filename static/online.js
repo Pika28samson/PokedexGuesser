@@ -16,6 +16,7 @@
   let authority;
   let guest;
   let signaller;
+  let hostRelay;
   let pendingRequest;
   let requestId = 0;
   let seat;
@@ -592,11 +593,13 @@
     clearTimeout(checkpointTimer);
     checkpointTimer = undefined;
     const previousPeer = signaller;
-    guest = authority = signaller = undefined;
+    const previousRelay = hostRelay;
+    guest = authority = signaller = hostRelay = undefined;
     cancelRequest("The room closed.");
     const previousLinks = [...links];
     links.clear();
     previousLinks.forEach(link => { clearTimeout(link.timer); link.pipe.close(); });
+    previousRelay?.close();
     previousPeer?.destroy();
     seat = room = game = shownPhase = shownRound = preparing = undefined;
     updateCounterHud();
@@ -1102,10 +1105,15 @@
       connection.close();
       return;
     }
-    acceptLink(handlers => Peer.transport(connection, handlers), connection.label !== roomProtocol ? roomVersionError : "");
+    acceptLink(handlers => Peer.transport(connection, handlers), connection.label !== roomProtocol ? roomVersionError : "", { quietNegotiationFail: Boolean(hostRelay) });
   }
 
-  function acceptLink(makePipe, rejected) {
+  function acceptRelayConnection(makePipe, protocol) {
+    if (!authority || !/^pokedex-room-v\d+$/.test(protocol || "")) return;
+    acceptLink(makePipe, protocol !== roomProtocol ? roomVersionError : "");
+  }
+
+  function acceptLink(makePipe, rejected, options = {}) {
     const reason = rejected || (links.size >= Room.maxPlayers + 3 ? "This room has too many connection attempts. Try again." : "");
     if (reason) {
       const timer = setTimeout(() => pipe.close(), 5000);
@@ -1123,7 +1131,9 @@
       open() {},
       close(reason) {
         dropLink(link);
-        if (reason && !link.member && authority) status(`A player could not connect. ${reason}`);
+        if (reason && !link.member && authority && !options.quietNegotiationFail) {
+          status(`A player could not connect. ${reason}`);
+        }
       },
       message: message => receiveGuest(link, message)
     });
@@ -1135,6 +1145,8 @@
     signaller = peer;
     authority = created;
     seat = { host: true };
+    hostRelay?.close();
+    hostRelay = Peer.hostRelay?.(created.room.code, acceptRelayConnection);
     let reconnectTimer;
     let reconnectDelay = 1000;
     peer.on("open", () => {
@@ -1191,45 +1203,73 @@
 
   async function joinPeer(name, code, epoch, token) {
     if (!/^[0-9]{6}$/.test(code)) throw new Error("Enter the six-digit room code.");
-    $("onlineEntryStatus").textContent = "Contacting the room service…";
-    const peer = await Peer.open();
-    if (epoch !== roomEpoch) {
-      peer.destroy();
-      return;
+    const forceRelay = new URLSearchParams(location.search).get("relay") === "1";
+    let peerUnavailable = false;
+    if (!forceRelay) {
+      try {
+        $("onlineEntryStatus").textContent = "Contacting the room service…";
+        const peer = await Peer.open();
+        if (epoch !== roomEpoch) {
+          peer.destroy();
+          return;
+        }
+        signaller = peer;
+        $("onlineEntryStatus").textContent = "Connecting to the host’s browser…";
+        await joinTransport(name, code, token, (handlers, fail) => {
+          peer.on("error", error => {
+            if (error.type === "peer-unavailable") {
+              peerUnavailable = true;
+              fail("Room not found. Check the code and whether the host still has the game open.");
+            } else if (error.type === "webrtc") {
+              fail("WebRTC could not start in this browser. Try joining again.");
+            } else {
+              fail("Lost contact with the multiplayer room service. Try joining again.");
+            }
+          });
+          const connection = peer.connect(Peer.roomId(code), { label: roomProtocol, reliable: true });
+          if (!connection) throw new Error("Could not start the connection. Try again.");
+          return Peer.transport(connection, handlers);
+        }, () => {
+          if (signaller === peer) signaller = undefined;
+          peer.destroy();
+        }, 9_000);
+        return;
+      } catch (error) {
+        if (epoch !== roomEpoch || seat || error.fromHost || !Peer.connectRelay) throw error;
+      }
     }
-    signaller = peer;
-    $("onlineEntryStatus").textContent = "Connecting to the host’s browser…";
-    await joinTransport(name, code, token, (handlers, fail) => {
-      peer.on("error", error => {
-        if (error.type === "peer-unavailable") fail("Room not found. Check the code and whether the host still has the game open.");
-        else if (error.type === "webrtc") fail("WebRTC could not start in this browser. Try joining again.");
-        else fail("Lost contact with the multiplayer room service. Try joining again.");
-      });
-      const connection = peer.connect(Peer.roomId(code), { label: roomProtocol, reliable: true });
-      if (!connection) throw new Error("Could not start the connection. Try again.");
-      return Peer.transport(connection, handlers);
-    }, () => {
-      if (signaller === peer) signaller = undefined;
-      peer.destroy();
-    });
+    if (epoch !== roomEpoch || seat) return;
+    $("onlineEntryStatus").textContent = forceRelay
+      ? "Connecting via relay…"
+      : peerUnavailable
+        ? "Checking relay for the room…"
+        : "Direct link blocked — connecting via relay…";
+    await joinTransport(name, code, token, handlers => Peer.connectRelay(code, roomProtocol, handlers), () => {}, peerUnavailable ? 6_000 : 12_000,
+      peerUnavailable
+        ? "Room not found. Check the code and whether the host still has the game open."
+        : "Could not reach the host via direct link or relay. Make sure the host still has the game open and try again.");
   }
 
-  function joinTransport(name, code, token, makePipe, closeTransport) {
+  function joinTransport(name, code, token, makePipe, closeTransport, connectTimeoutMs = 35_000, timeoutText = "The connection to the host timed out. Keep the host's game open and make sure both players have reloaded the game.") {
     return new Promise((resolve, reject) => {
       const link = { code, fail };
+      let opened = false;
       guest = link;
-      let timer = setTimeout(() => fail("The connection to the host timed out. Keep the host's game open and make sure both players have reloaded the game."), 35_000);
-      function fail(text) {
+      let timer = setTimeout(() => fail(timeoutText), connectTimeoutMs);
+      function fail(text, fromHost = false) {
         if (guest !== link || seat) return;
         guest = undefined;
         clearTimeout(timer);
         link.pipe?.close();
         closeTransport();
-        reject(new Error(text));
+        const err = new Error(text);
+        if (fromHost) err.fromHost = true;
+        reject(err);
       }
       const handlers = {
         open() {
           if (guest !== link) return;
+          opened = true;
           clearTimeout(timer);
           $("onlineEntryStatus").textContent = "Connected. Loading the room…";
           timer = setTimeout(() => fail("The host’s browser did not send a room update."), 10_000);
@@ -1238,7 +1278,7 @@
         close(reason) {
           if (guest !== link) return;
           if (seat) recoverRoom(reason || "The host disconnected.");
-          else fail(reason || "Could not connect to the room.");
+          else fail(reason || "Could not connect to the room.", opened);
         },
         message(message) {
           if (guest !== link) return;
@@ -1248,7 +1288,7 @@
             disconnect("Your seat was reopened in another tab.");
           } else if (message.type === "kicked") {
             if (seat) disconnect("The host removed you from the lobby.");
-            else fail("The host removed you from the lobby.");
+            else fail("The host removed you from the lobby.", true);
           } else if (message.type === "profile-request" && room?.phase === "lobby") {
             try { link.pipe.send({ type: "profile", id: message.id, profile: profile() }); }
             catch { status("Could not send your profile."); }
@@ -1265,7 +1305,7 @@
           } else if (message.type === "emote" && seat) {
             showEmote(message.player, message.emote);
           } else if (message.type === "error") {
-            if (!seat) fail(message.text);
+            if (!seat) fail(message.text, true);
             else if (pendingRequest?.id === message.id) cancelRequest(message.text);
           } else if (message.type === "drawing-part") {
             receiveDrawingPart(link, message);
@@ -1853,8 +1893,12 @@
     $("skipRound").classList.toggle("hide", !(canLineSkip || (canAnswer && room.race)));
     $("nextRound").classList.toggle("hide", room.phase !== "reveal" || !canAdvance);
     if (isLine && lineState && room.phase !== "reveal") {
-      const wrongNames = (lineState.wrongGuesses || []).map(item => pokedex.find(p => p.id === item.id)?.display || `#${item.speciesId}`);
-      renderLineHistory(wrongNames);
+      const showBy = room.players.length > 1;
+      const wrongItems = (lineState.wrongGuesses || []).map(item => ({
+        name: pokedex.find(p => p.id === item.id)?.display || `#${item.speciesId}`,
+        by: showBy && item.playerId ? room.players.find(p => p.id === item.playerId)?.name : undefined
+      }));
+      renderLineHistory(wrongItems);
     } else {
       renderLineHistory([]);
     }

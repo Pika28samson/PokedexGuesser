@@ -296,7 +296,7 @@ function snapshot(room, player) {
           solvedPlayers: solvedIds,
           finalUsed: line.finalGuesses.has(player.id) || line.finalTimedOut.has(player.id),
           attempts: line.attempts.get(player.id) || 0,
-          wrongGuesses: line.wrongGuesses[player.id] ?? []
+          wrongGuesses: line.sharedWrongGuesses ?? []
         };
       } else {
         const solvedIds = [...line.solved.keys()];
@@ -311,7 +311,7 @@ function snapshot(room, player) {
           movedThisStage: line.stageMoves.has(player.id),
           lastStageMove: line.stageMoves.get(player.id)?.type,
           pips: line.history[player.id] ?? [],
-          wrongGuesses: line.wrongGuesses[player.id] ?? [],
+          wrongGuesses: line.sharedWrongGuesses ?? [],
           solvedPlayers: solvedIds
         };
       }
@@ -385,6 +385,7 @@ function openRound(room, body) {
         solved: new Map(),
         attempts: new Map(),
         wrongGuesses: Object.fromEntries(participants.map(id => [id, []])),
+        sharedWrongGuesses: [],
         finalGuesses: new Map(),
         finalTimedOut: new Set()
       };
@@ -395,7 +396,9 @@ function openRound(room, body) {
         stageMoves: new Map(),
         solved: new Map(),
         history: Object.fromEntries(participants.map(id => [id, []])),
-        wrongGuesses: Object.fromEntries(participants.map(id => [id, []]))
+        wrongGuesses: Object.fromEntries(participants.map(id => [id, []])),
+        sharedWrongGuesses: [],
+        stageWrongGuesses: []
       };
     }
     room.round = {
@@ -1291,6 +1294,10 @@ function progressLineRound(room, expired = false) {
     }
   }
   if (unsolved.some(player => !line.stageMoves.has(player.id))) return;
+  if (line.stageWrongGuesses?.length) {
+    line.sharedWrongGuesses.push(...line.stageWrongGuesses);
+    line.stageWrongGuesses = [];
+  }
   if (!unsolved.length || line.stage >= 4) {
     finishLineRound(room);
   } else {
@@ -1567,6 +1574,8 @@ function act(room, player, body) {
             const wrong = line.wrongGuesses[player.id] ??= [];
             wrong.push(body.guess);
             if (wrong.length > 20) wrong.shift();
+            line.sharedWrongGuesses.push({ id: body.guess.id, speciesId: body.guess.speciesId, playerId: player.id });
+            if (line.sharedWrongGuesses.length > 60) line.sharedWrongGuesses.shift();
             touch(room);
             return { correct: false };
           }
@@ -1596,6 +1605,7 @@ function act(room, player, body) {
         line.stageMoves.set(player.id, { type: "wrong", guess: body.guess });
         (line.history[player.id] ??= [])[stage] = "wrong";
         (line.wrongGuesses[player.id] ??= []).push(body.guess);
+        line.stageWrongGuesses.push({ id: body.guess.id, speciesId: body.guess.speciesId, playerId: player.id });
         progressLineRound(room);
         touch(room);
         return { correct: false, stage };
