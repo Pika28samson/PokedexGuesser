@@ -5915,7 +5915,8 @@
 
     function renderPrompt() {
       const p = game.current;
-      const turnText = game.players.length > 1 && game.kind !== "question" ? `Player ${game.roundResults.length + 1} of ${activePlayers().length} for this Pokemon. ` : "";
+      const activeName = game.players[game.active]?.name;
+      const turnText = game.players.length > 1 && game.kind !== "question" && activeName ? `${activeName}'s turn. ` : "";
       const stat = game.kind === "best" ? classicTarget().stat : fullStatLabel(game.stat);
       $("roundMeta").textContent = turnText + roundPromptText(game.kind, stat);
       const prompt = $("prompt");
