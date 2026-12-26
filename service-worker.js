@@ -1,10 +1,10 @@
-const SHELL_CACHE = "pokedex-guesser-shell-v141";
+const SHELL_CACHE = "pokedex-guesser-shell-v142";
 const OFFLINE_CACHE = "pokedex-guesser-offline-v1";
 const appUrl = self.registration.scope;
 const shellUrls = [
   "./",
   "./static/online-score.js?v=13",
-  "./static/line-mode.js?v=13",
+  "./static/line-mode.js?v=14",
   "./static/larp-roster.js?v=1",
   "./static/online.js?v=71",
   "./static/online-room.js?v=50",
