@@ -1,10 +1,10 @@
 (function (root) {
   "use strict";
 
-  const ANALYSIS_SIZE = 300;
-  const FFT_SAMPLES = 2048;
+  const ANALYSIS_SIZE = 380;
+  const FFT_SAMPLES = 4096;
   const DRAW_SAMPLES = 4096;
-  const MAX_FINALE_HARMONICS = FFT_SAMPLES - 1;
+  const MAX_FINALE_HARMONICS = 2048;
   const TARGET_ERRORS = [25, 20, 15, 10, 5];
   const FINALE_ERROR = 0.1;
   const STAGE_TIMINGS = [
@@ -105,7 +105,9 @@
     return out;
   }
 
-  function smoothPolyline(points, closed, passes = 1) {
+  // Corner-preserving polyline smoother: smooths pixel jitter along gentle curves
+  // while keeping sharp corners (feathers, beaks, claws, spikes, horns) 100% crisp and un-melted!
+  function smoothPreserveCorners(points, closed, passes = 2, cornerCos = 0.55) {
     let cur = points;
     for (let pass = 0; pass < passes; pass++) {
       const n = cur.length;
@@ -119,44 +121,71 @@
         const prev = cur[(i - 1 + n) % n];
         const curr = cur[i];
         const after = cur[(i + 1) % n];
-        next[i] = [
-          0.25 * prev[0] + 0.5 * curr[0] + 0.25 * after[0],
-          0.25 * prev[1] + 0.5 * curr[1] + 0.25 * after[1]
-        ];
+        const ax = curr[0] - prev[0], ay = curr[1] - prev[1];
+        const bx = after[0] - curr[0], by = after[1] - curr[1];
+        const la = Math.hypot(ax, ay);
+        const lb = Math.hypot(bx, by);
+        if (la < 1e-5 || lb < 1e-5) {
+          next[i] = curr;
+          continue;
+        }
+        const cos = (ax * bx + ay * by) / (la * lb);
+        if (cos < cornerCos) {
+          // Sharp corner: preserve vertex exact position
+          next[i] = curr;
+        } else {
+          // Smooth weight scales smoothly from 0 at cornerCos up to 0.5 on straight sections
+          const w = 0.45 * Math.min(1, (cos - cornerCos) / (1 - cornerCos));
+          const midX = 0.5 * (prev[0] + after[0]);
+          const midY = 0.5 * (prev[1] + after[1]);
+          next[i] = [curr[0] + w * (midX - curr[0]), curr[1] + w * (midY - curr[1])];
+        }
       }
       cur = next;
     }
     return cur;
   }
 
-  // Chaikin corner-cutting subdivision: produces silky-smooth C1 quadratic B-spline curves
-  // from simplified polylines while keeping endpoints pinned for open strokes.
-  function chaikinSmooth(points, closed, iterations = 2) {
-    let cur = points;
-    for (let iter = 0; iter < iterations; iter++) {
-      const n = cur.length;
-      if (n < 3) return cur;
-      const next = [];
-      if (closed) {
-        for (let i = 0; i < n; i++) {
-          const a = cur[i];
-          const b = cur[(i + 1) % n];
-          next.push([0.75 * a[0] + 0.25 * b[0], 0.75 * a[1] + 0.25 * b[1]]);
-          next.push([0.25 * a[0] + 0.75 * b[0], 0.25 * a[1] + 0.75 * b[1]]);
-        }
-      } else {
-        next.push(cur[0]);
-        for (let i = 0; i < n - 1; i++) {
-          const a = cur[i];
-          const b = cur[i + 1];
-          next.push([0.75 * a[0] + 0.25 * b[0], 0.75 * a[1] + 0.25 * b[1]]);
-          next.push([0.25 * a[0] + 0.75 * b[0], 0.25 * a[1] + 0.75 * b[1]]);
-        }
-        next.push(cur[n - 1]);
-      }
-      cur = next;
+  // Fast separable 1D Gaussian blur for Difference-of-Gaussians (XDoG) anime line-art extraction.
+  function gaussianBlur(src, width, height, sigma) {
+    const radius = Math.max(1, Math.ceil(sigma * 2.5));
+    const kLen = radius * 2 + 1;
+    const kernel = new Float32Array(kLen);
+    let sum = 0;
+    const inv2s2 = 1 / (2 * sigma * sigma);
+    for (let i = -radius; i <= radius; i++) {
+      const v = Math.exp(-i * i * inv2s2);
+      kernel[i + radius] = v;
+      sum += v;
     }
-    return cur;
+    for (let i = 0; i < kLen; i++) kernel[i] /= sum;
+
+    const tmp = new Float32Array(width * height);
+    for (let y = 0; y < height; y++) {
+      const row = y * width;
+      for (let x = 0; x < width; x++) {
+        let acc = 0;
+        for (let k = -radius; k <= radius; k++) {
+          const xx = x + k < 0 ? 0 : x + k >= width ? width - 1 : x + k;
+          acc += src[row + xx] * kernel[k + radius];
+        }
+        tmp[row + x] = acc;
+      }
+    }
+
+    const out = new Float32Array(width * height);
+    for (let y = 0; y < height; y++) {
+      const row = y * width;
+      for (let x = 0; x < width; x++) {
+        let acc = 0;
+        for (let k = -radius; k <= radius; k++) {
+          const yy = y + k < 0 ? 0 : y + k >= height ? height - 1 : y + k;
+          acc += tmp[yy * width + x] * kernel[k + radius];
+        }
+        out[row + x] = acc;
+      }
+    }
+    return out;
   }
 
   function blurField3x3(src, width, height) {
@@ -349,238 +378,168 @@
     return img;
   }
 
-  // Extract clean, smooth vector-style internal features:
-  // 1) Solid dark blobs (e.g. Seel/Voltorb eyes) -> smooth interpolated Marching Squares ovals/shapes
-  // 2) Dark ink centerlines (mouths, tongues, feathers, creases, Ditto's face) -> Zhang-Suen 1px skeleton
-  // 3) Smooth lineless color boundaries (e.g. pastel pink tongue / red-white equator) -> blurred Sobel NMS
-  // All strokes are RDP-simplified and Chaikin B-spline smoothed to eliminate pixel wiggle.
+  // Extract crisp artist line art from colored Pokémon official artwork using Multi-Channel XDoG
+  // (Difference of Gaussians: G(sigma=2.2) - G(sigma=0.7)).
+  // - Peaks sharply right on the 1px centerline of EVERY dark/colored ink stroke (feathers, eyes,
+  //   beaks, claws, armor seams, Arceus's wheel, Miraidon's visor, Seel's tongue/mouth)
+  // - Naturally negative on glossy white/cyan specular highlights (zero shine blobs!)
+  // - Near zero on flat fills and soft cel-shading gradients (zero shading artifacts!)
+  // - Uses corner-preserving smoothing so sharp beaks, claws, spikes, and feather tips stay razor-sharp!
   function extractInternalEdges(imageData, alphaField, mask, outerPerimeter) {
     const { data, width, height } = imageData;
     const size = width * height;
 
-    // Erode opaque mask by 3px (8-neighbor) so the Pokémon's own thick outer ink border
-    // isn't re-detected as duplicate fragments inside the outer silhouette.
-    let interior = new Uint8Array(mask);
-    for (let pass = 0; pass < 3; pass++) {
-      const next = new Uint8Array(size);
+    // Tight 2px 4-neighbor erosion keeps outer border from double-tracing while preserving eyes/beaks near head edge
+    let interior = new Uint8Array(size);
+    for (let y = 1; y < height - 1; y++) {
+      const row = y * width;
+      for (let x = 1; x < width - 1; x++) {
+        const i = row + x;
+        if (mask[i] && mask[i - 1] && mask[i + 1] && mask[i - width] && mask[i + width]) interior[i] = 1;
+      }
+    }
+    const interior2 = new Uint8Array(size);
+    for (let y = 1; y < height - 1; y++) {
+      const row = y * width;
+      for (let x = 1; x < width - 1; x++) {
+        const i = row + x;
+        if (interior[i] && interior[i - 1] && interior[i + 1] && interior[i - width] && interior[i + width]) {
+          interior2[i] = 1;
+        }
+      }
+    }
+    interior = interior2;
+
+    // Premultiply/fill transparent background pixels with nearest opaque neighbor color (simple 3-pass dilation)
+    // so Gaussian blur G2 never darkens or brightens across the alpha boundary!
+    const rField = new Float32Array(size);
+    const gField = new Float32Array(size);
+    const bField = new Float32Array(size);
+    const lField = new Float32Array(size);
+    const filled = new Uint8Array(mask);
+    for (let i = 0; i < size; i++) {
+      if (!mask[i]) continue;
+      const p = i * 4;
+      rField[i] = data[p];
+      gField[i] = data[p + 1];
+      bField[i] = data[p + 2];
+      lField[i] = 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2];
+    }
+    const offsets4 = [-width, 1, width, -1];
+    let curFilled = filled;
+    for (let pass = 0; pass < 6; pass++) {
+      const nextFilled = new Uint8Array(curFilled);
       for (let y = 1; y < height - 1; y++) {
         const row = y * width;
         for (let x = 1; x < width - 1; x++) {
           const i = row + x;
-          if (interior[i] && interior[i - 1] && interior[i + 1] &&
-              interior[i - width] && interior[i + width] &&
-              interior[i - width - 1] && interior[i - width + 1] &&
-              interior[i + width - 1] && interior[i + width + 1]) {
-            next[i] = 1;
+          if (curFilled[i]) continue;
+          let sr = 0, sg = 0, sb = 0, sl = 0, cnt = 0;
+          for (let k = 0; k < 4; k++) {
+            const nb = i + offsets4[k];
+            if (curFilled[nb]) {
+              sr += rField[nb]; sg += gField[nb]; sb += bField[nb]; sl += lField[nb]; cnt++;
+            }
+          }
+          if (cnt > 0) {
+            rField[i] = sr / cnt; gField[i] = sg / cnt; bField[i] = sb / cnt; lField[i] = sl / cnt;
+            nextFilled[i] = 1;
           }
         }
       }
-      interior = next;
+      curFilled = nextFilled;
     }
 
-    // Smooth RGB + luminance fields to eliminate raster pixel noise
-    const rRaw = new Float32Array(size);
-    const gRaw = new Float32Array(size);
-    const bRaw = new Float32Array(size);
-    for (let i = 0; i < size; i++) {
-      const p = i * 4;
-      rRaw[i] = data[p];
-      gRaw[i] = data[p + 1];
-      bRaw[i] = data[p + 2];
-    }
-    const rBlur = blurField3x3(rRaw, width, height);
-    const gBlur = blurField3x3(gRaw, width, height);
-    const bBlur = blurField3x3(bRaw, width, height);
-    const lum = new Float32Array(size);
-    for (let i = 0; i < size; i++) {
-      lum[i] = 0.299 * rBlur[i] + 0.587 * gBlur[i] + 0.114 * bBlur[i];
-    }
+    // Multi-channel Difference of Gaussians: G(sigma=2.3) - G(sigma=0.75)
+    // Positive peaks sit dead-center on dark/colored ink lines; bright highlights are negative!
+    const lFine = gaussianBlur(lField, width, height, 0.75);
+    const lCoarse = gaussianBlur(lField, width, height, 2.3);
+    const rFine = gaussianBlur(rField, width, height, 0.75);
+    const rCoarse = gaussianBlur(rField, width, height, 2.3);
+    const gFine = gaussianBlur(gField, width, height, 0.75);
+    const gCoarse = gaussianBlur(gField, width, height, 2.3);
+    const bFine = gaussianBlur(bField, width, height, 0.75);
+    const bCoarse = gaussianBlur(bField, width, height, 2.3);
 
-    // Fast separable 9x9 masked local mean luminance (estimates local fill color around ink lines)
-    const hSum = new Float32Array(size);
-    const hCnt = new Float32Array(size);
-    const rad = 5;
-    for (let y = 0; y < height; y++) {
-      const row = y * width;
-      for (let x = 0; x < width; x++) {
-        let s = 0, c = 0;
-        const x0 = Math.max(0, x - rad), x1 = Math.min(width - 1, x + rad);
-        for (let xx = x0; xx <= x1; xx++) {
-          if (mask[row + xx]) { s += lum[row + xx]; c++; }
-        }
-        hSum[row + x] = s;
-        hCnt[row + x] = c;
-      }
-    }
-    const localBg = new Float32Array(size);
-    for (let y = 0; y < height; y++) {
-      const y0 = Math.max(0, y - rad), y1 = Math.min(height - 1, y + rad);
-      for (let x = 0; x < width; x++) {
-        let s = 0, c = 0;
-        for (let yy = y0; yy <= y1; yy++) {
-          s += hSum[yy * width + x];
-          c += hCnt[yy * width + x];
-        }
-        localBg[y * width + x] = c > 0 ? s / c : lum[y * width + x];
-      }
-    }
-
-    // 1. Dark ink mask (lines & filled eyes/pupils)
-    const inkMask = new Uint8Array(size);
-    const inkField = new Float32Array(size);
+    const dog = new Float32Array(size);
+    const positiveVals = [];
     for (let i = 0; i < size; i++) {
       if (!interior[i]) continue;
-      const drop = localBg[i] - lum[i];
-      inkField[i] = drop;
-      if (drop >= 26 && lum[i] <= 190) inkMask[i] = 1;
-    }
-
-    // Separate thick solid dark blobs (e.g. filled eyes) from thin 1-4px ink strokes
-    const blobCore = new Uint8Array(size);
-    for (let y = 2; y < height - 2; y++) {
-      const row = y * width;
-      for (let x = 2; x < width - 2; x++) {
-        const i = row + x;
-        if (inkMask[i] && inkMask[i - 1] && inkMask[i + 1] && inkMask[i - width] && inkMask[i + width] &&
-            inkMask[i - width - 1] && inkMask[i - width + 1] && inkMask[i + width - 1] && inkMask[i + width + 1] &&
-            inkMask[i - 2] && inkMask[i + 2] && inkMask[i - 2 * width] && inkMask[i + 2 * width]) {
-          blobCore[i] = 1;
-        }
+      const dL = lCoarse[i] - lFine[i];
+      const dR = (rCoarse[i] - rFine[i]) * 0.9;
+      const dG = (gCoarse[i] - gFine[i]) * 0.9;
+      const dB = (bCoarse[i] - bFine[i]) * 0.9;
+      const v = Math.max(dL, dR, dG, dB);
+      if (v > 2) {
+        dog[i] = v;
+        positiveVals.push(v);
       }
     }
 
-    // Flood-fill connected components of inkMask that contain a thick core -> treat as filled dark shapes
-    const solidInkField = new Float32Array(size);
-    const thinInkMask = new Uint8Array(inkMask);
-    const visitedBlob = new Uint8Array(size);
+    if (positiveVals.length < 12) return [];
+    positiveVals.sort((a, b) => a - b);
+    // Calibrated adaptive threshold: catches all crisp anime ink lines while skipping soft shading
+    const p78 = positiveVals[Math.floor(positiveVals.length * 0.78)];
+    const high = Math.min(18, Math.max(10.5, p78 * 0.95));
+    const low = high * 0.48;
+
     const offsets = [-width - 1, -width, -width + 1, -1, 1, width - 1, width, width + 1];
-    const results = [];
-
+    const lineMask = new Uint8Array(size);
+    const queue = [];
     for (let i = 0; i < size; i++) {
-      if (!blobCore[i] || visitedBlob[i]) continue;
-      const comp = [i];
-      visitedBlob[i] = 1;
-      let head = 0;
-      let coreCount = 0;
-      while (head < comp.length) {
-        const cur = comp[head++];
-        if (blobCore[cur]) coreCount++;
-        for (let k = 0; k < 8; k++) {
-          const nb = cur + offsets[k];
-          if (nb >= 0 && nb < size && inkMask[nb] && !visitedBlob[nb]) {
-            visitedBlob[nb] = 1;
-            comp.push(nb);
-          }
-        }
+      if (dog[i] >= high) {
+        lineMask[i] = 1;
+        queue.push(i);
       }
-      // Only treat compact solid shapes (like eyes/spots) as contour blobs; large shaded areas stay as edges
-      if (coreCount >= 10 && comp.length <= 1400) {
-        for (const p of comp) {
-          solidInkField[p] = 255;
-          thinInkMask[p] = 0;
+    }
+    let head = 0;
+    while (head < queue.length) {
+      const i = queue[head++];
+      for (let k = 0; k < 8; k++) {
+        const nb = i + offsets[k];
+        if (nb >= 0 && nb < size && !lineMask[nb] && dog[nb] >= low) {
+          lineMask[nb] = 1;
+          queue.push(nb);
         }
       }
     }
 
-    // Extract silky-smooth interpolated outlines of solid dark shapes (e.g. Seel/Voltorb eyes)
-    const blurredSolid = blurField3x3(solidInkField, width, height);
-    const solidContours = extractIsoContours(blurredSolid, width, height, 127.5);
-    for (const loop of solidContours) {
-      const len = polylineLength(loop, true);
-      if (len < 12) continue;
-      const simplified = rdpSimplify(loop, len < 40 ? 0.85 : 1.25);
-      const smooth = chaikinSmooth(simplified, true, 2);
-      if (smooth.length >= 4) {
-        results.push({ points: smooth, closed: true, length: len, score: len * 1.8 + 40 });
-      }
-    }
-
-    // Detect tiny dark dot features (e.g. Ditto's dot eyes, Seel's nostrils) as clean micro-circles
-    const dotVisited = new Uint8Array(size);
-    for (let i = 0; i < size; i++) {
-      if (!thinInkMask[i] || dotVisited[i]) continue;
-      const comp = [i];
-      dotVisited[i] = 1;
-      let head = 0;
-      let sumX = 0, sumY = 0, maxDrop = 0;
-      while (head < comp.length) {
-        const cur = comp[head++];
-        const cy = Math.floor(cur / width);
-        const cx = cur - cy * width;
-        sumX += cx;
-        sumY += cy;
-        if (inkField[cur] > maxDrop) maxDrop = inkField[cur];
-        for (let k = 0; k < 8; k++) {
-          const nb = cur + offsets[k];
-          if (nb >= 0 && nb < size && thinInkMask[nb] && !dotVisited[nb]) {
-            dotVisited[nb] = 1;
-            comp.push(nb);
-          }
-        }
-      }
-      if (comp.length >= 4 && comp.length <= 28 && maxDrop >= 65) {
-        // Compute compact bounding box to confirm it's a dot/oval rather than a thin line
-        let minX = width, maxX = 0, minY = height, maxY = 0;
-        for (const cur of comp) {
-          const cy = Math.floor(cur / width);
-          const cx = cur - cy * width;
-          if (cx < minX) minX = cx;
-          if (cx > maxX) maxX = cx;
-          if (cy < minY) minY = cy;
-          if (cy > maxY) maxY = cy;
-        }
-        const bw = maxX - minX + 1;
-        const bh = maxY - minY + 1;
-        if (bw <= 7 && bh <= 7) {
-          const cx = sumX / comp.length + 0.5;
-          const cy = sumY / comp.length + 0.5;
-          const rx = Math.max(1.3, bw * 0.42);
-          const ry = Math.max(1.3, bh * 0.42);
-          const oval = [];
-          for (let a = 0; a < 10; a++) {
-            const ang = (a / 10) * TWO_PI;
-            oval.push([cx + rx * Math.cos(ang), cy + ry * Math.sin(ang)]);
-          }
-          results.push({ points: oval, closed: true, length: TWO_PI * Math.max(rx, ry), score: 35 + maxDrop * 0.25 });
-          for (const cur of comp) thinInkMask[cur] = 0;
-        }
-      }
-    }
-
-    // 2. Thin remaining dark ink strokes to exact 1-pixel centerlines (zero double-edges!)
-    const skeleton = zhangSuenThin(thinInkMask, width, height);
-
-    // 3. Add clean lineless color boundaries (e.g. Seel's pink tongue, Voltorb's red/white equator)
-    // using blurred max-channel Sobel + NMS, excluding areas already covered by ink strokes
-    const inkNear = new Uint8Array(size);
+    // Also detect true color boundaries without dark ink (e.g. Seel's pink tongue, Voltorb's equator)
+    // using opponent-chroma gradient (immune to shadows & luminance highlights!)
+    const lineNear = new Uint8Array(size);
     for (let y = 2; y < height - 2; y++) {
       const row = y * width;
       for (let x = 2; x < width - 2; x++) {
         const i = row + x;
-        if (!inkMask[i]) continue;
+        if (!lineMask[i]) continue;
         for (let dy = -2; dy <= 2; dy++) {
-          for (let dx = -2; dx <= 2; dx++) inkNear[(y + dy) * width + (x + dx)] = 1;
+          for (let dx = -2; dx <= 2; dx++) lineNear[(y + dy) * width + (x + dx)] = 1;
         }
       }
     }
-
+    const oppRG = new Float32Array(size);
+    const oppYB = new Float32Array(size);
+    for (let i = 0; i < size; i++) {
+      oppRG[i] = rFine[i] - gFine[i];
+      oppYB[i] = 0.5 * (rFine[i] + gFine[i]) - bFine[i];
+    }
     const cMag = new Float32Array(size);
     const cDir = new Uint8Array(size);
     for (let y = 2; y < height - 2; y++) {
       for (let x = 2; x < width - 2; x++) {
         const i = y * width + x;
-        if (!interior[i] || inkNear[i]) continue;
-        let maxM = 0, bGx = 0, bGy = 0;
-        const chans = [rBlur, gBlur, bBlur];
-        for (let c = 0; c < 3; c++) {
-          const ch = chans[c];
-          const gx = -ch[i - width - 1] + ch[i - width + 1] - 2 * ch[i - 1] + 2 * ch[i + 1] - ch[i + width - 1] + ch[i + width + 1];
-          const gy = -ch[i - width - 1] - 2 * ch[i - width] - ch[i - width + 1] + ch[i + width - 1] + 2 * ch[i + width] + ch[i + width + 1];
-          const m = Math.hypot(gx, gy);
-          if (m > maxM) { maxM = m; bGx = gx; bGy = gy; }
-        }
-        if (maxM < 55) continue;
-        cMag[i] = maxM;
+        if (!interior[i] || lineNear[i]) continue;
+        const gxRG = -oppRG[i - width - 1] + oppRG[i - width + 1] - 2 * oppRG[i - 1] + 2 * oppRG[i + 1] - oppRG[i + width - 1] + oppRG[i + width + 1];
+        const gyRG = -oppRG[i - width - 1] - 2 * oppRG[i - width] - oppRG[i - width + 1] + oppRG[i + width - 1] + 2 * oppRG[i + width] + oppRG[i + width + 1];
+        const gxYB = -oppYB[i - width - 1] + oppYB[i - width + 1] - 2 * oppYB[i - 1] + 2 * oppYB[i + 1] - oppYB[i + width - 1] + oppYB[i + width + 1];
+        const gyYB = -oppYB[i - width - 1] - 2 * oppYB[i - width] - oppYB[i - width + 1] + oppYB[i + width - 1] + 2 * oppYB[i + width] + oppYB[i + width + 1];
+        const mRG = Math.hypot(gxRG, gyRG);
+        const mYB = Math.hypot(gxYB, gyYB);
+        const m = Math.hypot(mRG, mYB);
+        if (m < 105) continue;
+        cMag[i] = m;
+        const bGx = mRG >= mYB ? gxRG : gxYB;
+        const bGy = mRG >= mYB ? gyRG : gyYB;
         let ang = Math.atan2(bGy, bGx) * (180 / Math.PI);
         if (ang < 0) ang += 180;
         if (ang < 22.5 || ang >= 157.5) cDir[i] = 0;
@@ -589,14 +548,13 @@
         else cDir[i] = 3;
       }
     }
-
     const cNms = new Float32Array(size);
     const cQueue = [];
     for (let y = 2; y < height - 2; y++) {
       for (let x = 2; x < width - 2; x++) {
         const i = y * width + x;
         const m = cMag[i];
-        if (m < 55) continue;
+        if (m < 105) continue;
         let n1 = 0, n2 = 0;
         switch (cDir[i]) {
           case 0: n1 = cMag[i - 1]; n2 = cMag[i + 1]; break;
@@ -606,8 +564,8 @@
         }
         if (m >= n1 && m >= n2) {
           cNms[i] = m;
-          if (m >= 125) {
-            skeleton[i] = 1;
+          if (m >= 185) {
+            lineMask[i] = 1;
             cQueue.push(i);
           }
         }
@@ -618,14 +576,106 @@
       const i = cQueue[cqHead++];
       for (let k = 0; k < 8; k++) {
         const nb = i + offsets[k];
-        if (nb >= 0 && nb < size && !skeleton[nb] && cNms[nb] >= 65) {
-          skeleton[nb] = 1;
+        if (nb >= 0 && nb < size && !lineMask[nb] && cNms[nb] >= 110) {
+          lineMask[nb] = 1;
           cQueue.push(nb);
         }
       }
     }
 
-    // Prune tiny 1-3px noisy spurs from skeleton
+    // Morphological 1px close bridges anti-aliased gaps, then Zhang-Suen thins to exact 1px centerlines
+    const dilated = new Uint8Array(size);
+    for (let y = 1; y < height - 1; y++) {
+      const row = y * width;
+      for (let x = 1; x < width - 1; x++) {
+        const i = row + x;
+        if (!interior[i]) continue;
+        if (lineMask[i] || lineMask[i - 1] || lineMask[i + 1] || lineMask[i - width] || lineMask[i + width]) {
+          dilated[i] = 1;
+        }
+      }
+    }
+    const closedMask = new Uint8Array(size);
+    for (let y = 1; y < height - 1; y++) {
+      const row = y * width;
+      for (let x = 1; x < width - 1; x++) {
+        const i = row + x;
+        if (dilated[i] && dilated[i - 1] && dilated[i + 1] && dilated[i - width] && dilated[i + width]) {
+          closedMask[i] = 1;
+        }
+      }
+    }
+    const skeleton = zhangSuenThin(closedMask, width, height);
+
+    // Recover tiny high-contrast compact dark dots (e.g. Ditto/Quagsire dot eyes, nostrils)
+    // that Zhang-Suen collapses to 1-3 pixels and would otherwise be dropped.
+    const dotLoops = [];
+    const seenMask = new Uint8Array(size);
+    for (let i = 0; i < size; i++) {
+      if (!closedMask[i] || seenMask[i]) continue;
+      const comp = [i];
+      seenMask[i] = 1;
+      let qh = 0, skelCnt = 0, maxD = 0, minLum = 255, sx = 0, sy = 0;
+      let minX = width, maxX = 0, minY = height, maxY = 0;
+      while (qh < comp.length) {
+        const cur = comp[qh++];
+        const cy = Math.floor(cur / width), cx = cur - cy * width;
+        sx += cx + 0.5; sy += cy + 0.5;
+        if (cx < minX) minX = cx; if (cx > maxX) maxX = cx;
+        if (cy < minY) minY = cy; if (cy > maxY) maxY = cy;
+        if (skeleton[cur]) skelCnt++;
+        if (dog[cur] > maxD) maxD = dog[cur];
+        if (lField[cur] < minLum) minLum = lField[cur];
+        for (let k = 0; k < 8; k++) {
+          const nb = cur + offsets[k];
+          if (nb >= 0 && nb < size && closedMask[nb] && !seenMask[nb]) {
+            seenMask[nb] = 1;
+            comp.push(nb);
+          }
+        }
+      }
+      const bw = maxX - minX + 1, bh = maxY - minY + 1;
+      const aspect = Math.max(bw, bh) / Math.max(1, Math.min(bw, bh));
+      if (comp.length >= 4 && comp.length <= 40 && skelCnt <= 3 && maxD >= 32 && minLum <= 95 && bw <= 8 && bh <= 8 && aspect <= 1.8) {
+        const cx = sx / comp.length, cy = sy / comp.length;
+        // Ensure dot is well inside the silhouette (not a clipped notch near the outer border)
+        const ix = Math.round(cx), iy = Math.round(cy);
+        let awayFromEdge = ix >= 8 && ix < width - 8 && iy >= 8 && iy < height - 8;
+        if (awayFromEdge) {
+          for (let dd = 1; dd <= 7 && awayFromEdge; dd++) {
+            if (!mask[iy * width + (ix - dd)] || !mask[iy * width + (ix + dd)] ||
+                !mask[(iy - dd) * width + ix] || !mask[(iy + dd) * width + ix]) {
+              awayFromEdge = false;
+            }
+          }
+        }
+        if (awayFromEdge) {
+          // Also verify the dot sits in open fill (isolated from adjacent strokes by >= 4px)
+          const compSet = new Set(comp);
+          let isolated = true;
+          const y0 = Math.max(0, minY - 4), y1 = Math.min(height - 1, maxY + 4);
+          const x0 = Math.max(0, minX - 4), x1 = Math.min(width - 1, maxX + 4);
+          for (let yy = y0; yy <= y1 && isolated; yy++) {
+            const rOff = yy * width;
+            for (let xx = x0; xx <= x1; xx++) {
+              const idx = rOff + xx;
+              if (closedMask[idx] && !compSet.has(idx)) { isolated = false; break; }
+            }
+          }
+          if (isolated) {
+            const r = Math.max(2.0, Math.min(3.8, Math.sqrt(comp.length / Math.PI) * 0.85));
+            const pts = [];
+            for (let a = 0; a < 8; a++) {
+              const ang = (a / 8) * TWO_PI;
+              pts.push([cx + r * Math.cos(ang), cy + r * Math.sin(ang)]);
+            }
+            dotLoops.push({ points: pts, closed: true, length: TWO_PI * r, score: 40 + maxD });
+          }
+        }
+      }
+    }
+
+    // Prune tiny 1-2px skeleton junction spurs
     for (let pass = 0; pass < 2; pass++) {
       const prune = [];
       for (let y = 1; y < height - 1; y++) {
@@ -633,14 +683,9 @@
         for (let x = 1; x < width - 1; x++) {
           const i = row + x;
           if (!skeleton[i]) continue;
-          let nbCount = 0;
-          let onlyNb = -1;
-          for (let k = 0; k < 8; k++) {
-            const nb = i + offsets[k];
-            if (skeleton[nb]) { nbCount++; onlyNb = nb; }
-          }
+          let nbCount = 0, onlyNb = -1;
+          for (let k = 0; k < 8; k++) if (skeleton[i + offsets[k]]) { nbCount++; onlyNb = i + offsets[k]; }
           if (nbCount === 1) {
-            // Only prune if its single neighbor is a junction (degree >= 3)
             let jDeg = 0;
             for (let k = 0; k < 8; k++) if (skeleton[onlyNb + offsets[k]]) jDeg++;
             if (jDeg >= 3) prune.push(i);
@@ -650,7 +695,7 @@
       for (const p of prune) skeleton[p] = 0;
     }
 
-    // Trace clean 8-connected skeleton chains
+    // Trace 8-connected skeleton chains
     const visited = new Uint8Array(size);
     const neighborCount = (idx) => {
       let count = 0;
@@ -663,38 +708,26 @@
 
     const traceFrom = (startIdx) => {
       const chain = [];
-      let cur = startIdx;
-      let prevDx = 0;
-      let prevDy = 0;
-      let strSum = 0;
+      let cur = startIdx, prevDx = 0, prevDy = 0, strSum = 0;
       while (cur !== -1) {
         visited[cur] = 1;
-        const y = Math.floor(cur / width);
-        const x = cur - y * width;
+        const y = Math.floor(cur / width), x = cur - y * width;
         chain.push([x + 0.5, y + 0.5]);
-        strSum += Math.max(inkField[cur], cNms[cur] * 0.5);
-        let best = -1;
-        let bestScore = -Infinity;
+        strSum += Math.max(dog[cur], cNms[cur] * 0.12);
+        let best = -1, bestScore = -Infinity;
         for (let k = 0; k < 8; k++) {
           const nb = cur + offsets[k];
           if (nb < 0 || nb >= size || !skeleton[nb] || visited[nb]) continue;
-          const ny = Math.floor(nb / width);
-          const nx = nb - ny * width;
-          const dx = nx - x;
-          const dy = ny - y;
+          const ny = Math.floor(nb / width), nx = nb - ny * width;
+          const dx = nx - x, dy = ny - y;
           const dist = (dx !== 0 && dy !== 0) ? 1.414 : 1;
           const dot = prevDx === 0 && prevDy === 0 ? 0 : (dx * prevDx + dy * prevDy) / dist;
           const score = dot * 3.5 - dist;
-          if (score > bestScore) {
-            bestScore = score;
-            best = nb;
-          }
+          if (score > bestScore) { bestScore = score; best = nb; }
         }
         if (best !== -1) {
-          const ny = Math.floor(best / width);
-          const nx = best - ny * width;
-          prevDx = nx - x;
-          prevDy = ny - y;
+          const ny = Math.floor(best / width), nx = best - ny * width;
+          prevDx = nx - x; prevDy = ny - y;
         }
         cur = best;
       }
@@ -707,40 +740,149 @@
         if (!skeleton[i] || visited[i]) continue;
         if (pass === 0 && neighborCount(i) !== 1) continue;
         const traced = traceFrom(i);
-        if (traced.points.length >= 5) rawChains.push(traced);
+        if (traced.points.length >= 4) rawChains.push(traced);
       }
     }
 
-    for (const { points, meanStr } of rawChains) {
-      const len = polylineLength(points, false);
+    // Stitch nearby smoothly-aligned open chains into long unbroken strokes
+    const openChains = [];
+    const closedChains = [];
+    for (const item of rawChains) {
+      const pts = item.points;
+      const isClosed = pts.length >= 8 && Math.hypot(pts[0][0] - pts[pts.length - 1][0], pts[0][1] - pts[pts.length - 1][1]) <= 4.5;
+      if (isClosed) closedChains.push(item);
+      else openChains.push({ points: pts.slice(), meanStr: item.meanStr });
+    }
+
+    const endTangent = (pts, atEnd) => {
+      const n = pts.length, span = Math.min(5, n - 1);
+      const a = atEnd ? pts[n - 1 - span] : pts[span];
+      const b = atEnd ? pts[n - 1] : pts[0];
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+      return [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
+    };
+
+    let merged = true;
+    while (merged) {
+      merged = false;
+      let bestA = -1, bestB = -1, bestFlipA = false, bestFlipB = false, bestCost = Infinity;
+      for (let i = 0; i < openChains.length; i++) {
+        const pa = openChains[i].points;
+        for (let j = i + 1; j < openChains.length; j++) {
+          const pb = openChains[j].points;
+          const combos = [
+            [false, false, pa[pa.length - 1], pb[0], endTangent(pa, true), endTangent(pb, false)],
+            [false, true,  pa[pa.length - 1], pb[pb.length - 1], endTangent(pa, true), endTangent(pb, true)],
+            [true,  false, pa[0], pb[0], endTangent(pa, false), endTangent(pb, false)],
+            [true,  true,  pa[0], pb[pb.length - 1], endTangent(pa, false), endTangent(pb, true)]
+          ];
+          for (const [flipA, flipB, eA, eB, tA, tB] of combos) {
+            const dx = eB[0] - eA[0], dy = eB[1] - eA[1];
+            const dist = Math.hypot(dx, dy);
+            if (dist > 10) continue;
+            let align = 1;
+            if (dist > 1e-3) {
+              const ux = dx / dist, uy = dy / dist;
+              align = Math.min(tA[0] * ux + tA[1] * uy, -(tB[0] * ux + tB[1] * uy));
+            }
+            if (dist > 4 && align < 0.35) continue;
+            const cost = dist - align * 2.5;
+            if (cost < bestCost) {
+              bestCost = cost; bestA = i; bestB = j; bestFlipA = flipA; bestFlipB = flipB;
+            }
+          }
+        }
+      }
+      if (bestA !== -1) {
+        let pa = openChains[bestA].points, pb = openChains[bestB].points;
+        if (bestFlipA) pa = pa.slice().reverse();
+        if (bestFlipB) pb = pb.slice().reverse();
+        const combinedStr = (openChains[bestA].meanStr * pa.length + openChains[bestB].meanStr * pb.length) / (pa.length + pb.length);
+        openChains[bestA] = { points: [...pa, ...pb], meanStr: combinedStr };
+        openChains.splice(bestB, 1);
+        merged = true;
+      }
+    }
+
+    const finalChains = [...closedChains.map(c => ({ ...c, closed: true }))];
+    for (const item of openChains) {
+      const pts = item.points;
+      const closed = pts.length >= 10 && Math.hypot(pts[0][0] - pts[pts.length - 1][0], pts[0][1] - pts[pts.length - 1][1]) <= 6;
+      finalChains.push({ points: pts, meanStr: item.meanStr, closed });
+    }
+
+    const results = [...dotLoops];
+    for (const { points, meanStr, closed } of finalChains) {
+      const len = polylineLength(points, closed);
       if (len < 7) continue;
-      const closed = points.length >= 8 &&
-        Math.hypot(points[0][0] - points[points.length - 1][0], points[0][1] - points[points.length - 1][1]) <= 4;
-      // Smooth pixel zigzag first, simplify to clean vector control points, then Chaikin B-spline
-      const preSmooth = smoothPolyline(points, closed, 2);
-      const eps = len < 22 ? 0.9 : 1.45;
-      const simplified = rdpSimplify(preSmooth, eps);
-      const vectorCurve = chaikinSmooth(simplified, closed, 2);
-      if (vectorCurve.length >= 2) {
+      if (len < 13 && meanStr < 18) continue;
+      // Corner-preserving smooth + gentle RDP keeps sharp feather tips, beaks, claws, and spikes 100% crisp!
+      const smoothed = smoothPreserveCorners(points, closed, 3, 0.55);
+      const simplified = rdpSimplify(smoothed, len < 24 ? 0.55 : 0.8);
+      if (simplified.length >= 2) {
         results.push({
-          points: vectorCurve,
+          points: simplified,
           closed,
           length: len,
-          score: (len + (closed ? 12 : 0)) * (0.5 + meanStr / 120)
+          score: (len + (closed ? 14 : 0)) * (0.5 + meanStr / 25)
         });
       }
     }
 
     results.sort((a, b) => b.score - a.score);
-    const budget = outerPerimeter * 2.6;
+    const budget = outerPerimeter * 3.2;
     const kept = [];
     let used = 0;
     for (const item of results) {
-      if (kept.length >= 55 || (used + item.length > budget && kept.length >= 12)) break;
+      if (kept.length >= 70 || (used + item.length > budget && kept.length >= 14)) break;
       kept.push({ points: item.points, closed: item.closed, length: item.length });
       used += item.length;
     }
     return kept;
+  }
+
+  // Smoothly extend dangling open stroke endpoints onto nearby outer contours (within ~5.5px)
+  // ONLY when the endpoint points roughly toward the contour so lines never kink sideways!
+  function snapEndpointsToContours(outerContours, internalChains) {
+    const SNAP_OUTER = 5.5;
+    const SNAP_INNER = 4.5;
+
+    const nearestAligned = (pt, tangent, targets, maxDist) => {
+      let best = null;
+      let bestSq = maxDist * maxDist;
+      for (const target of targets) {
+        const pts = target.points;
+        for (let i = 0; i < pts.length; i++) {
+          const dx = pts[i][0] - pt[0], dy = pts[i][1] - pt[1];
+          const dSq = dx * dx + dy * dy;
+          if (dSq >= bestSq || dSq < 0.36) continue;
+          const d = Math.sqrt(dSq);
+          if (d > 2.5 && (dx * tangent[0] + dy * tangent[1]) / d < 0.25) continue;
+          bestSq = dSq;
+          best = pts[i];
+        }
+      }
+      return best;
+    };
+
+    for (let idx = 0; idx < internalChains.length; idx++) {
+      const chain = internalChains[idx];
+      if (chain.closed || chain.points.length < 2) continue;
+      const others = internalChains.filter((_, j) => j !== idx);
+      for (const isEnd of [false, true]) {
+        const n = chain.points.length;
+        const pt = isEnd ? chain.points[n - 1] : chain.points[0];
+        const prev = isEnd ? chain.points[Math.max(0, n - 3)] : chain.points[Math.min(n - 1, 2)];
+        const tLen = Math.hypot(pt[0] - prev[0], pt[1] - prev[1]) || 1;
+        const tangent = [(pt[0] - prev[0]) / tLen, (pt[1] - prev[1]) / tLen];
+        const target = nearestAligned(pt, tangent, outerContours, SNAP_OUTER) ||
+                       nearestAligned(pt, tangent, others, SNAP_INNER);
+        if (target) {
+          if (isEnd) chain.points.push([target[0], target[1]]);
+          else chain.points.unshift([target[0], target[1]]);
+        }
+      }
+    }
   }
 
   // Build smooth vector components connected cleanly in nearest-neighbor TSP order,
@@ -886,75 +1028,7 @@
     return { samples, runs: { firstDown, edges } };
   }
 
-  function buildLineData(image) {
-    if (!image || !image.naturalWidth || !image.naturalHeight) return null;
-
-    // Draw sprite onto temp canvas to find opaque bounds
-    const raw = document.createElement("canvas");
-    raw.width = image.naturalWidth;
-    raw.height = image.naturalHeight;
-    const rawCtx = raw.getContext("2d", { willReadFrequently: true });
-    rawCtx.drawImage(image, 0, 0);
-    const rawPixels = rawCtx.getImageData(0, 0, raw.width, raw.height);
-    const { data: rd, width: rw, height: rh } = rawPixels;
-
-    let minX = rw, minY = rh, maxX = 0, maxY = 0;
-    for (let y = 0; y < rh; y++) {
-      for (let x = 0; x < rw; x++) {
-        if (rd[(y * rw + x) * 4 + 3] >= 128) {
-          if (x < minX) minX = x;
-          if (y < minY) minY = y;
-          if (x + 1 > maxX) maxX = x + 1;
-          if (y + 1 > maxY) maxY = y + 1;
-        }
-      }
-    }
-    if (maxX <= minX || maxY <= minY) return null;
-
-    // Fit tightly cropped sprite into ANALYSIS_SIZE x ANALYSIS_SIZE with padding
-    const S = ANALYSIS_SIZE;
-    const canvas = document.createElement("canvas");
-    canvas.width = S;
-    canvas.height = S;
-    const ctx = canvas.getContext("2d", { willReadFrequently: true });
-    const pad = Math.round(S * 0.08);
-    const box = S - pad * 2;
-    const bw = maxX - minX;
-    const bh = maxY - minY;
-    const scale = Math.min(box / bw, box / bh);
-    const dw = bw * scale;
-    const dh = bh * scale;
-    const dx = (S - dw) / 2;
-    const dy = (S - dh) / 2;
-    ctx.drawImage(image, minX, minY, bw, bh, dx, dy, dw, dh);
-
-    const imgData = ctx.getImageData(0, 0, S, S);
-    const alphaRaw = new Float32Array(S * S);
-    const mask = new Uint8Array(S * S);
-    for (let i = 0; i < S * S; i++) {
-      const a = imgData.data[i * 4 + 3];
-      alphaRaw[i] = a;
-      if (a >= 120) mask[i] = 1;
-    }
-
-    // Sub-pixel smooth alpha contour extraction (eliminates raster pixel staircasing)
-    const alphaSmooth = blurField3x3(alphaRaw, S, S);
-    const rawSilhouettes = extractIsoContours(alphaSmooth, S, S, 127.5);
-    if (!rawSilhouettes.length) return null;
-
-    const primaryPerim = polylineLength(rawSilhouettes[0], true);
-    const outerContours = [];
-    for (let i = 0; i < rawSilhouettes.length; i++) {
-      const perim = polylineLength(rawSilhouettes[i], true);
-      if (i > 0 && perim < Math.max(24, primaryPerim * 0.06)) continue;
-      const simplified = rdpSimplify(rawSilhouettes[i], 1.15);
-      const vectorLoop = chaikinSmooth(simplified, true, 2);
-      if (vectorLoop.length >= 4) outerContours.push({ points: vectorLoop, closed: true });
-    }
-    if (!outerContours.length) return null;
-
-    const internalEdges = extractInternalEdges(imgData, alphaSmooth, mask, primaryPerim);
-    const { samples, runs } = buildContinuousWalk(outerContours, internalEdges);
+  function buildLineDataFromSamples(samples, runs) {
     if (samples.length !== FFT_SAMPLES) return null;
 
     // Normalize coordinates to centered [-0.82, 0.82] square preserving aspect ratio
@@ -1064,6 +1138,79 @@
 
     const harmonics = terms.slice(0, finaleN).map(t => [t.k, roundNum(t.re, 4), roundNum(t.im, 4)]);
     return { anchor, harmonics, steps, finale, runs };
+  }
+
+  function buildLineData(image) {
+    if (!image || !image.naturalWidth || !image.naturalHeight) return null;
+
+    // Draw sprite onto temp canvas to find opaque bounds
+    const raw = document.createElement("canvas");
+    raw.width = image.naturalWidth;
+    raw.height = image.naturalHeight;
+    const rawCtx = raw.getContext("2d", { willReadFrequently: true });
+    rawCtx.drawImage(image, 0, 0);
+    const rawPixels = rawCtx.getImageData(0, 0, raw.width, raw.height);
+    const { data: rd, width: rw, height: rh } = rawPixels;
+
+    let minX = rw, minY = rh, maxX = 0, maxY = 0;
+    for (let y = 0; y < rh; y++) {
+      for (let x = 0; x < rw; x++) {
+        if (rd[(y * rw + x) * 4 + 3] >= 128) {
+          if (x < minX) minX = x;
+          if (y < minY) minY = y;
+          if (x + 1 > maxX) maxX = x + 1;
+          if (y + 1 > maxY) maxY = y + 1;
+        }
+      }
+    }
+    if (maxX <= minX || maxY <= minY) return null;
+
+    // Fit tightly cropped sprite into ANALYSIS_SIZE x ANALYSIS_SIZE with padding
+    const S = ANALYSIS_SIZE;
+    const canvas = document.createElement("canvas");
+    canvas.width = S;
+    canvas.height = S;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    const pad = Math.round(S * 0.08);
+    const box = S - pad * 2;
+    const bw = maxX - minX;
+    const bh = maxY - minY;
+    const scale = Math.min(box / bw, box / bh);
+    const dw = bw * scale;
+    const dh = bh * scale;
+    const dx = (S - dw) / 2;
+    const dy = (S - dh) / 2;
+    ctx.drawImage(image, minX, minY, bw, bh, dx, dy, dw, dh);
+
+    const imgData = ctx.getImageData(0, 0, S, S);
+    const alphaRaw = new Float32Array(S * S);
+    const mask = new Uint8Array(S * S);
+    for (let i = 0; i < S * S; i++) {
+      const a = imgData.data[i * 4 + 3];
+      alphaRaw[i] = a;
+      if (a >= 120) mask[i] = 1;
+    }
+
+    // Sub-pixel smooth alpha contour extraction (eliminates raster pixel staircasing)
+    const alphaSmooth = blurField3x3(alphaRaw, S, S);
+    const rawSilhouettes = extractIsoContours(alphaSmooth, S, S, 127.5);
+    if (!rawSilhouettes.length) return null;
+
+    const primaryPerim = polylineLength(rawSilhouettes[0], true);
+    const outerContours = [];
+    for (let i = 0; i < rawSilhouettes.length; i++) {
+      const perim = polylineLength(rawSilhouettes[i], true);
+      if (i > 0 && perim < Math.max(24, primaryPerim * 0.04)) continue;
+      const smoothed = smoothPreserveCorners(rawSilhouettes[i], true, 2, 0.55);
+      const vectorLoop = rdpSimplify(smoothed, 0.75);
+      if (vectorLoop.length >= 4) outerContours.push({ points: vectorLoop, closed: true });
+    }
+    if (!outerContours.length) return null;
+
+    const internalEdges = extractInternalEdges(imgData, alphaSmooth, mask, primaryPerim);
+    snapEndpointsToContours(outerContours, internalEdges);
+    const { samples, runs } = buildContinuousWalk(outerContours, internalEdges);
+    return buildLineDataFromSamples(samples, runs);
   }
 
   function animationSchedule(lineData) {
